@@ -14,7 +14,7 @@ Too much parallelism freezes the machine and ends up slower than running one aft
 
 ## Requirements
 
-macOS, Homebrew and the Xcode command line tools (`python3` and `perl`). No other dependency.
+macOS 26 (Tahoe) or later, Xcode 26 or later and Homebrew. Berth uses the `python3` and `perl` that come with them; there is nothing else to install.
 
 ## Install
 

@@ -5,6 +5,8 @@ class Berth < Formula
   url "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
   version "1.0.0"
 
+  depends_on xcode: ["26.0", :build]
+  depends_on macos: :tahoe
   depends_on :macos
 
   def install
