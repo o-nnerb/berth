@@ -14,7 +14,6 @@ import common
 from common import CORE, STATE, read
 
 PORT = int(common.number('BERTH_PORT', 'port', 8770))
-COMPILERS = ('swift-frontend', 'clang', 'swiftc', 'ibtool', 'actool', 'ld', 'docc')
 active_at = {}  # lock -> last time the job used CPU
 peak = {'ram': 0.0}  # highest memory use since the dashboard started
 
@@ -134,13 +133,15 @@ def name_of(cmd):
 
 
 def summary(cmd):
-    """xcodebuild build-for-testing · scheme X"""
+    """xcodebuild build-for-testing · scheme X, as far as the rules say what to show."""
     p = cmd.split()
     prog = os.path.basename(p[0])
-    if prog == 'xcodebuild':
-        action = next((a for a in p if a in ('build', 'build-for-testing', 'test-without-building', 'docbuild', 'archive', 'test')), 'build')
-        scheme = p[p.index('-scheme') + 1] if '-scheme' in p and p.index('-scheme') + 1 < len(p) else ''
-        return ' '.join(x for x in (prog, action, scheme) if x)
+    for rule in common.enabled_definitions('rules'):
+        option = rule.get('label_option')
+        if option and prog in rule.get('programs', '').split():
+            action = next((a for a in p if a in rule.get('shows', '').split()), 'build')
+            value = p[p.index(option) + 1] if option in p and p.index(option) + 1 < len(p) else ''
+            return ' '.join(x for x in (prog, action, value) if x)
     if prog in ('bash', 'zsh', 'sh') and len(p) > 1 and not p[1].startswith('-'):
         return os.path.basename(p[1])
     return ' '.join([prog] + p[1:2])
@@ -149,13 +150,16 @@ def summary(cmd):
 def activity(root, procs, children):
     ids = [i for i in tree(root, children) if i in procs]
     cmds = [procs[i]['cmd'] for i in ids]
-    target = next((c for c in cmds if name_of(c) in ('xcodebuild', 'swift-build', 'swift-test', 'xctest')), None)
+    mains, compilers = common.rule_words('processes'), common.rule_words('compilers')
+    target = next((c for c in cmds if name_of(c) in mains), None)
     if not target:
         target = next((c for c in cmds[1:] if name_of(c) not in ('bash', 'sleep', 'perl', 'zsh', 'sh')), None)
+    testing = common.rule_words('testing')
     return {
         'command': summary(target) if target else '',
+        'testing': bool(target) and any(a in testing for a in target.split()),
         'cpu': round(sum(procs[i]['cpu'] for i in ids)),
-        'compilers': sum(name_of(c) in COMPILERS for c in cmds),
+        'compilers': sum(name_of(c) in compilers for c in cmds),
     }, ids
 
 
@@ -243,14 +247,12 @@ def state():
                 v['waiting'].append({'who': who, 'age': int(now - since)})
                 in_slots.update(tree(int(pid), children))
         slots.append(v)
-    outside = []
+    outside, compilers = [], common.rule_words('compilers')
     for i, p in procs.items():
         if CORE in p['cmd']:
             in_slots.update(tree(i, children))
     for i, p in procs.items():
-        if name_of(p['cmd']) in ('xcodebuild', 'swift-build', 'swift-test') and i not in in_slots:
-            if any(x in p['cmd'] for x in ('-showBuildSettings', ' -list', '-resolvePackageDependencies')):  # does not compile
-                continue
+        if i not in in_slots and common.outside_queue(name_of(p['cmd']), p['cmd']):
             outside.append({'command': summary(p['cmd']), 'age': p['etime'], 'parent': summary(procs.get(p['ppid'], p)['cmd'])})
     history = []
     for line in read(os.path.join(STATE, 'history.tsv')).splitlines()[-12:]:
@@ -262,7 +264,7 @@ def state():
         'time': time.strftime('%H:%M:%S'),
         'project': os.environ.get('BERTH_PROJECT', 'default'),
         'load': round(os.getloadavg()[0]), 'cores': os.cpu_count(),
-        'compilers': sum(name_of(p['cmd']) in COMPILERS for p in procs.values()),
+        'compilers': sum(name_of(p['cmd']) in compilers for p in procs.values()),
         'cpu': cpu_total(),
         'memory': memory(),
         'disk': round(common.disk_free_gb()), 'risk': common.risk_gb(),
@@ -302,8 +304,8 @@ function card(v){
   if(!v.owner){d.append(el('div','who muted','free'))}else{
     d.append(el('div','who',v.owner));
     d.append(el('div','muted',(v.command||(v.reserved?'reserved for interactive use':'between commands'))+' · for '+dur(v.age)));
-    if((v.command||'').includes('test-without-building')){
-      d.append(el('div','ok','● tests running in the simulator'));
+    if(v.testing){
+      d.append(el('div','ok','● tests running'));
     }else if(!v.reserved){
       const moving=v.idle<60;
       d.append(el('div',moving?'ok':'warn',moving?'● working · CPU '+v.cpu+'%'+(v.compilers?' · '+v.compilers+' compilers':''):'● no CPU use for '+dur(v.idle)));

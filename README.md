@@ -68,7 +68,7 @@ To update: `brew update` and `brew upgrade berth`. To publish a new version, cha
 | `berth setup --dry-run` | shows what it would do |
 | `berth setup` | uses the simulators and AVDs that exist |
 | `berth setup --create` | creates simulators just for the queue (`berth-iphone-1`...) |
-| `berth setup --create --old-ios 18.6` | adds class `iphone18`, erased on every use |
+| `berth setup --create --old ios=18.6` | adds class `iphone18`, erased on every use |
 | `berth setup --reset` | starts over, keeping `resources.previous` |
 
 A shared simulator goes back to light mode and the default text size, and is shut down after use. To leave yours alone, use `--create`. Setup does not create AVDs: create them in Android Studio and run `berth setup`.
@@ -318,12 +318,17 @@ berth resource add headset hmd-1
 | `erase` | before and after each use, for classes listed in `disposable=` |
 | `name_key` | `name_key=avd` makes `avd.<id>=Name` in the resources file available as `$name` |
 | `start_hint` | prints how to start the device, shown on `reserve` |
-| `list` | prints the images installed (only the `android` kind: `berth setup` reads it) |
+| `detect` | what `berth setup` runs to find devices |
+| `create`, `creates` | what `berth resource add <class> --create` runs, and the class patterns it can make |
+| `order` | lower goes first; yours always go before the packaged ones |
+| `shared_note` | printed by `setup` when it adds devices of this kind |
 | `process`, `process_child` | regular expressions, with `{id}` and `{port}`, for the processes whose CPU shows the job is alive |
 
 Commands receive `$id`, `$port` (what follows the last `-`) and `$name`. They run as you: treat the file like a script. `berth config set disabled_devices <name>` turns a kind off.
 
-To use an Android SDK in another folder, `ANDROID_HOME` is enough. `berth setup` and `berth resource add --create` still know how to *create* only iOS simulators.
+To use an Android SDK in another folder, `ANDROID_HOME` is enough.
+
+`detect` and `create` print one line per fact, with tabs between the fields: `resource <class> <id>`, `set <key> <value>`, `disposable <class>`, `say <text>` and `warn <text>`. `detect` receives `BERTH_WANTED` (run slots), `BERTH_TAKEN` (ids in use), `BERTH_CLASSES` (classes already configured, which are left alone), `BERTH_CREATE`, `BERTH_DRY_RUN` and `BERTH_OLD` (the versions of `--old <kind>=...`). `create` receives `BERTH_CLASS` and `BERTH_VERSION`. The scripts for iOS and Android are in `share/providers/`, to read or to copy.
 
 ## Projects
 
@@ -355,6 +360,19 @@ berth --project agents run -- claude -p "fix the failing test"
 | `berth --project <name> <command>` | any command in that project; `BERTH_PROJECT=<name>` does the same |
 
 Configuration lives in `~/.config/berth/projects/<name>/`. Rules, device kinds and cleanup rules you wrote for the default apply to every project, and a file with the same name in the project replaces them. Resources are not shared: **do not list the same device in two projects**, because neither sees the other's reservation. Slots are not added up across projects either, and `timeout_min` (60 by default) applies to agents too. With `--on`, the other machine needs a project of the same name.
+
+What berth knows about a tool is in its rule too (see [tool rules](#tool-rules)), so a new compiler or IDE is also only a file:
+
+| Rule field | Meaning |
+|---|---|
+| `processes`, `compilers` | process names of the tool and of its compilers: dashboard, and what the watchdog will not free a slot from |
+| `process_match` | the same, as a regular expression over the command line |
+| `outside`, `outside_except` | process names to report when they run outside the queue, and arguments that do not count |
+| `ide` | regular expression of the IDE whose compilations a build waits for (`wait_for_xcode=0` turns the wait off) |
+| `daemons`, `daemons_when` | processes that compile for a job from outside it, and when to count them |
+| `shows`, `label_option`, `testing` | actions and option shown on the dashboard and history; the action that means tests are running |
+
+A rule of yours replaces the packaged one with the same name, fields included, so start from a copy.
 
 ## Cleanup
 

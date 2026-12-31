@@ -17,8 +17,6 @@ INTERVAL = float(os.environ.get('BERTH_WATCHDOG_SEC', 30))
 MAX_WAIT = float(os.environ.get('BERTH_WATCHDOG_WAIT', 60))  # free slot with someone waiting longer than this
 STALLED = {'build': 600, 'run': 900}  # job using no CPU
 MAX_IDLE = 1800  # exits after this long with nobody queued
-TOOLS = {'xcodebuild', 'swift-build', 'swift-test', 'swift-frontend', 'clang', 'xctest', 'cargo', 'rustc',
-         'mvn', 'node', 'go', 'dotnet', 'cmake', 'make', 'ninja'}
 
 seen = {}  # key -> consecutive rounds in which the condition showed up
 stalled_since = {}
@@ -74,11 +72,26 @@ def name_of(cmd):
 
 
 def is_tool(cmd):
-    return name_of(cmd) in TOOLS or 'GradleWrapperMain' in cmd
+    # every rule, off ones too: a slot is only freed if nothing that looks like a job holds it
+    known = common.rule_words('processes', every=True) | common.rule_words('compilers', every=True)
+    extra = common.rule_pattern('process_match', every=True)
+    return name_of(cmd) in known or bool(extra and extra.search(cmd))
 
 
 def is_berth(pid, procs):
     return pid in procs and CORE in procs[pid]['cmd']
+
+
+def daemon_cpu(job, procs):
+    """CPU of the daemons that compile for the job from outside its tree, as the rules say."""
+    total = 0.0
+    for rule in common.enabled_definitions('rules'):
+        try:
+            if rule.get('daemons') and any(re.search(rule.get('daemons_when', ''), c) for c in job):
+                total += sum(p['cpu'] for p in procs.values() if re.search(rule['daemons'], p['cmd']))
+        except re.error as e:
+            log(f"bad daemon pattern in {rule['file']}: {e}")
+    return total
 
 
 def device_cpu(ids, procs, children):
@@ -227,8 +240,7 @@ def check():
         if lane and held and is_berth(pid, procs) and ' _hold ' not in procs[pid]['cmd'] + ' ':
             ids = tree(pid, children)
             cpu = sum(procs[i]['cpu'] for i in ids if i in procs)
-            if any('Gradle' in procs[i]['cmd'] for i in ids if i in procs):  # the daemon compiles, outside the tree
-                cpu += sum(p['cpu'] for p in procs.values() if 'GradleDaemon' in p['cmd'] or 'KotlinCompileDaemon' in p['cmd'])
+            cpu += daemon_cpu([procs[i]['cmd'] for i in ids if i in procs], procs)
             mine = [o[4:] for o in locks if o.startswith('dev-') and f'pid={pid} ' in read(os.path.join(STATE, o + '.owner')) + ' ']
             cpu += device_cpu(mine, procs, children)
             stalled = cpu < 2
@@ -270,8 +282,7 @@ def check():
     # 7. outside the queue, and disk
     inside = {i for p, d in procs.items() if CORE in d['cmd'] for i in tree(p, children)}
     for pid, d in procs.items():
-        if name_of(d['cmd']) in ('xcodebuild', 'swift-build', 'swift-test') and pid not in inside and d['age'] > 60 \
-                and not any(x in d['cmd'] for x in ('-showBuildSettings', ' -list', '-resolvePackageDependencies')):
+        if pid not in inside and d['age'] > 60 and common.outside_queue(name_of(d['cmd']), d['cmd']):
             alert(f'outside:{pid}', f"{name_of(d['cmd'])} running outside the queue for {int(d['age'] / 60)} min", notify=False)
     free_gb = common.disk_free_gb()
     if free_gb < common.risk_gb():
