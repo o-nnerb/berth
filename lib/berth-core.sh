@@ -28,7 +28,7 @@ Berth: a local queue for builds, tests and shared resources.
   berth init [--project <dir>]                               add the Claude Code hook and CLAUDE.md notes
   berth setup [--create] [--old-ios X.Y] [--reset] [--dry-run]
   berth config [set <key> <value> | unset <key>]
-  berth resource [list | add <class> <id>... | off <id|class> | on <id|class> | rm <id|class>]
+  berth resource [list | add <class> <id>... [--group <name>] | off <id|class> | on <id|class> | rm <id|class>]
   berth rule [list | off <name> | on <name>]
   berth remote [list | add <name> <user@host>... | rm <name> | check <name>]
   berth remote fetch <name> <remote-path> <destination> | clean <name>
@@ -515,8 +515,19 @@ show() { # <label> <lock> [waiting queue]
     alive "$t" && echo "   waiting: $(cat "$t")"
   done
 }
+show_class() {
+  local c=$1 id i=1 n
+  for id in $(all_ids "$c"); do
+    n=$c; [ $i -gt 1 ] && n="$c#$i"
+    if is_disabled "$id"; then echo "$n: off"
+    elif [ "$id" = "$(first_id "$c")" ]; then show "$n" "dev-$id" "q-$c"
+    else show "$n" "dev-$id"
+    fi
+    i=$((i + 1))
+  done
+}
 status() {
-  local n c id i lane l t
+  local n c i lane l t g
   for lane in build run; do
     i=1
     for n in $(slots_of $lane); do
@@ -524,17 +535,14 @@ status() {
       i=$((i + 1))
     done
   done
-  for c in $(classes); do
-    i=1
-    for id in $(all_ids "$c"); do
-      n=$c; [ $i -gt 1 ] && n="$c#$i"
-      if is_disabled "$id"; then echo "$n: off"
-      elif [ "$id" = "$(first_id "$c")" ]; then show "$n" "dev-$id" "q-$c"
-      else show "$n" "dev-$id"
-      fi
-      i=$((i + 1))
-    done
-  done
+  for c in $(classes); do [ -n "$(value_of "group.$c")" ] || show_class "$c"; done
+  while IFS= read -r g; do # then one block per group, in the order each first appears
+    [ -n "$g" ] || continue
+    echo "== $g =="
+    for c in $(classes); do [ "$(value_of "group.$c")" = "$g" ] && show_class "$c"; done
+  done <<EOT
+$(for c in $(classes); do value_of "group.$c"; done | awk '!seen[$0]++')
+EOT
   for l in "$STATE"/tool-*.lock; do [ -e "$l" ] && { t=${l##*/}; t=${t%.lock}; show "${t#tool-} (one at a time)" "$t"; }; done
   for l in "$STATE"/dir-*.lock; do # whoever waits for a folder does not show up in slots or resources yet
     t=${l##*/}; t=${t%.lock}

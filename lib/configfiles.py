@@ -8,6 +8,7 @@ RESOURCES_HEADER = """# Shared resources. One class per line, items separated by
 #   android=emulator-5554       Android emulators (the AVD of each in avd.emulator-5554=Name)
 #   port=3000 3001              anything else: ports, databases, environments
 #   before.port=...  after.port=...   your own command before and after each use, with {id}
+#   group.port=Name             heading for the class in status and on the dashboard
 #   disabled=...                items that stay listed but are not used
 #   disposable=...              iOS simulator classes that berth ERASES before and after each use
 """

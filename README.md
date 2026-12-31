@@ -213,6 +213,14 @@ berth resource on 3002
 berth resource rm port
 ```
 
+A class can be listed under a heading of your choice, in `status` and on the dashboard:
+
+```bash
+berth resource add port --group "Local services"
+```
+
+`--group` also goes together with the ids when the class is new, and `--group ""` removes it. Classes without a group are listed by the kind of their ids: iOS simulators, Android emulators or other resources.
+
 `off` keeps the item in the configuration without using it; `rm` takes it out of the queue. Neither deletes the simulator from the computer. Both work on one id or a whole class.
 
 The file `~/.config/berth/resources` also takes your own commands before and after each use:

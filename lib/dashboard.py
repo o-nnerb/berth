@@ -150,10 +150,13 @@ def slot_rows():
         if n.startswith('tool-') and n.endswith('.lock'):
             rows.append((n[5:-5] + ' (one at a time)', n[:-5], n[:-5], ''))
     off = common.disabled()
+    values = common.pairs(common.RESOURCES)
     for cls, ids in common.resources().items():
         on = [i for i in ids if i not in off]
         for n, i in enumerate(ids):
-            group = 'android' if i.startswith('emulator-') else 'ios' if len(i) == 36 and i.count('-') == 4 else 'other'
+            custom = values.get('group.' + cls)
+            group = ('group:' + custom if custom else 'android' if i.startswith('emulator-')
+                     else 'ios' if len(i) == 36 and i.count('-') == 4 else 'other')
             label = f'{cls}#{n + 1}' if n else cls
             if i in off:
                 rows.append((label + ' · off', None, None, group))
@@ -263,6 +266,7 @@ table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;border-bottom
 <div id="block-ios" hidden><h2>iOS simulators</h2><div class="grid pairs" id="ios"></div></div>
 <div id="block-android" hidden><h2>Android emulators</h2><div class="grid pairs" id="android"></div></div>
 <div id="block-other" hidden><h2>Other resources</h2><div class="grid pairs" id="other"></div></div>
+<div id="groups"></div>
 <div id="block-outside" hidden><h2>Outside the queue</h2><div class="card" id="outside"></div></div>
 <h2>Finished</h2><div class="card"><table id="history"></table></div>
 <script>
@@ -297,6 +301,8 @@ async function refresh(){
       meter('Memory',m.used.toLocaleString('en-US')+' of '+m.total+' GB',m.used/m.total,pressure[1],pressure[0]+' · swap '+m.swap.toLocaleString('en-US')+' GB · peak '+m.peak.toLocaleString('en-US')+' GB'));
     const t=$('top');t.textContent=e.disk+' GB free on disk'+(e.disk<e.risk?' · AT RISK (limit '+e.risk+' GB)':'')+' · '+e.time;t.className=e.disk<e.risk?'bad':'muted';
     for(const g of ['','ios','android','other']){const c=e.slots.filter(v=>v.group===g);$(g||'slots').replaceChildren(...c.map(card));if(g)$('block-'+g).hidden=!c.length}
+    const names=[...new Set(e.slots.map(v=>v.group).filter(g=>g.startsWith('group:')))];
+    $('groups').replaceChildren(...names.map(g=>{const b=el('div'),grid=el('div','grid pairs');grid.append(...e.slots.filter(v=>v.group===g).map(card));b.append(el('h2','',g.slice(6)),grid);return b}));
     const w=e.watchdog;
     $('watchdog').replaceChildren(
       el('div',w.alerts.length?'bad':w.running?'ok':'muted',w.alerts.length?'● '+w.alerts.length+' alert(s)':w.running?'● nothing wrong':'○ stopped (it starts with the next request to the queue)'),

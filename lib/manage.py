@@ -68,7 +68,8 @@ def list_resources():
     values = configfiles.resource_values()
     disposable = values.get('disposable', '').split()
     for cls, ids in all_resources.items():
-        print(cls + (' (disposable: erased on every use)' if cls in disposable else ''))
+        group = values.get('group.' + cls)
+        print(cls + (' (disposable: erased on every use)' if cls in disposable else '') + (f'  · group: {group}' if group else ''))
         for i in ids:
             extra = f"  AVD {values['avd.' + i]}" if 'avd.' + i in values else ''
             print(f'  {i}{extra}' + ('  [off]' if i in off else ''))
@@ -84,10 +85,21 @@ def targets(name):
     fail(f'no class or id "{name}" (see: berth resource list)')
 
 
-def add(cls, ids, create, ios):
+def set_group(cls, group):
+    """The heading the class is listed under; an empty name takes it out of its group."""
+    group = group.strip()
+    if '\n' in group or '\r' in group:
+        fail('the group name cannot contain a line break')
+    configfiles.change_resources({'group.' + cls: group})
+    print(f'{cls}: group {group}' if group else f'{cls}: no group')
+
+
+def add(cls, ids, create, ios, group):
     if not common.CLASS_PATTERN.fullmatch(cls) or cls in ('disposable', 'disabled'):
         fail(f'invalid class name: {cls} (letters, numbers, - and _)')
     all_resources = common.resources()
+    if group is not None and cls in all_resources and not ids and not create:
+        return set_group(cls, group)
     used = {i: c for c, listed in all_resources.items() for i in listed}
     for i in ids:
         if not common.ID_PATTERN.fullmatch(i):
@@ -112,6 +124,8 @@ def add(cls, ids, create, ios):
         fail('give the id (udid, emulator-NNNN, port...) or use --create')
     configfiles.change_resources({cls: ' '.join(all_resources.get(cls, []) + ids)})
     print(f'{cls}: ' + ' '.join(all_resources.get(cls, []) + ids))
+    if group is not None:
+        set_group(cls, group)
 
 
 def remove(name):
@@ -124,7 +138,7 @@ def remove(name):
             left = [i for i in ids if i not in gone]
             changes[cls] = ' '.join(left)
             if not left:
-                for key in ('before.' + cls, 'after.' + cls):
+                for key in ('before.' + cls, 'after.' + cls, 'group.' + cls):
                     changes[key] = None
                 changes['disposable'] = ' '.join(c for c in values.get('disposable', '').split() if c != cls)
     for i in gone:
@@ -149,13 +163,16 @@ def resource(args):
     ap.add_argument('ids', nargs='*')
     ap.add_argument('--create', action='store_true', help='create an iOS simulator for the class')
     ap.add_argument('--ios', help='iOS version of the simulator to create')
+    ap.add_argument('--group', help='heading for the class in status and on the dashboard ("" removes it)')
     o = ap.parse_intermixed_args(args)
+    if o.group is not None and o.action != 'add':
+        fail('--group goes with: berth resource add <class>')
     if o.action == 'list':
         return list_resources()
     if not o.name:
         fail(f'give the class or id: berth resource {o.action} <name>')
     if o.action == 'add':
-        add(o.name, o.ids, o.create, o.ios)
+        add(o.name, o.ids, o.create, o.ios, o.group)
     elif o.action == 'rm':
         remove(o.name)
     else:

@@ -80,7 +80,7 @@ class Dashboard(Sandbox):
         self.assertIn('not running', self.berth('dashboard', '--stop'))
 
     def test_shows_slots_queue_and_resources(self):
-        self.put('conf/resources', f'iphone={IPHONE1}\nport=3000 3001\ndisabled=3001\n')
+        self.put('conf/resources', f'iphone={IPHONE1}\nport=3000 3001\ndisabled=3001\ntv=berth-tmp-tv\ngroup.tv=Living room\n')
         one = {'BERTH_BUILD_SLOTS': '1'}
         self.launch('a', 'build', '--', *self.job('a'), **one), self.wait_start('a')
         self.launch('b', 'build', '--', *self.job('b'), **one), self.wait_queued('b')
@@ -93,6 +93,7 @@ class Dashboard(Sandbox):
         self.assertEqual([x['who'] for x in slots['build']['waiting']], ['b'])
         self.assertEqual(slots['iphone']['group'], 'ios')
         self.assertEqual(slots['port']['group'], 'other')
+        self.assertEqual(slots['tv']['group'], 'group:Living room')
         self.assertIn('port#2 · off', slots)
         dashboard.terminate()
 

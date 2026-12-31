@@ -75,6 +75,23 @@ class Management(Sandbox):
         self.assertIn(f'iphone={IPHONE1} {IPHONE2}', self.get('conf/resources'))
         self.assertNotIn('delete', self.get('fakes/xcrun.log'))
 
+    def test_group_is_set_listed_and_removed(self):
+        self.berth('resource', 'add', 'tv', 'berth-tmp-tv', '--group', 'Other Apple simulators')
+        self.berth('resource', 'add', 'linux', 'swift-linux:6.4', '--group', 'Other Swift Simulators')
+        self.berth('resource', 'add', 'watch', 'berth-tmp-watch')
+        self.berth('resource', 'add', 'watch', '--group', 'Other Apple simulators')
+        self.assertIn('group.watch=Other Apple simulators', self.get('conf/resources'))
+        self.assertIn('group: Other Swift Simulators', self.berth('resource', 'list'))
+        status = self.berth('status')
+        apple, swift = status.index('== Other Apple simulators =='), status.index('== Other Swift Simulators ==')
+        self.assertLess(status.index('iphone: free'), apple)
+        self.assertTrue(apple < status.index('tv: free') < status.index('watch: free') < swift < status.index('linux: free'))
+        self.berth('resource', 'add', 'watch', '--group', '')
+        self.assertNotIn('group.watch', self.get('conf/resources'))
+        self.berth('resource', 'rm', 'tv')
+        self.assertNotIn('group.tv', self.get('conf/resources'))
+        self.berth('resource', 'rm', 'linux', '--group', 'x', rc=1)
+
     def test_add_creating_the_simulator(self):
         self.put('fakes/simctl.json', simctl_json())
         self.berth('resource', 'add', 'iphone', '--create')
