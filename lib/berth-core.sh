@@ -5,7 +5,7 @@
 # Unquoted expansions in this file are on purpose (lists of ids, options and rule patterns).
 # shellcheck disable=SC2046,SC2064,SC2174,SC2206,SC2254
 set -u
-VERSION=1.1.0
+VERSION=1.1.1
 DIR=$(cd -P "$(dirname "$0")" && pwd)
 SELF=$DIR/berth-core.sh
 CONF=${BERTH_CONFIG:-$HOME/.config/berth}

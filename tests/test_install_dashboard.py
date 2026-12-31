@@ -6,18 +6,18 @@ from harness import IPHONE1, ROOT, Sandbox
 
 class ThroughBrew(Sandbox):
     def install(self):
-        keg = f'{self.tmp}/Cellar/berth/1.1.0'
+        keg = f'{self.tmp}/Cellar/berth/1.1.1'
         for name in ('bin', 'lib', 'share'):
             shutil.copytree(f'{ROOT}/{name}', f'{keg}/libexec/{name}')
         os.makedirs(f'{keg}/bin')
         os.symlink('../libexec/bin/berth', f'{keg}/bin/berth')
         os.makedirs(f'{self.tmp}/prefix/bin')
-        os.symlink('../../Cellar/berth/1.1.0/bin/berth', f'{self.tmp}/prefix/bin/berth')
+        os.symlink('../../Cellar/berth/1.1.1/bin/berth', f'{self.tmp}/prefix/bin/berth')
         return f'{self.tmp}/prefix/bin/berth'
 
     def test_finds_its_files_through_the_link(self):
         c = self.install()
-        self.assertIn('berth 1.1.0', self.berth('version', command=c))
+        self.assertIn('berth 1.1.1', self.berth('version', command=c))
         self.assertIn('build: free', self.berth('status', command=c))
         self.assertIn('berth build', self.berth('instructions', command=c))
         self.assertIn('xcodebuild', self.berth('rule', command=c))
