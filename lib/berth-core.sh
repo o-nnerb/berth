@@ -34,12 +34,43 @@ Berth: a local queue for builds, tests and shared resources.
   berth remote fetch <name> <remote-path> <destination> | clean <name>
   berth cleanup [--delete | --rules]                         without --delete it only lists
   berth instructions                                         the CLAUDE.md text
+  berth project [list | add <name> [--jobs-use <project>] | rm <name>]
   berth version
 
+berth --project <name> <command> (or BERTH_PROJECT=<name>) uses that project's own queue.
 --resource is the same as --sim. BERTH_OWNER=<name> says who is asking.
 BERTH_URGENT=1 jumps ahead of those waiting (it does not stop running jobs).
 BERTH_TICKET=<time of the previous ticket> redoes a cancelled request without losing its place.
 END
+}
+
+# ---------------------------------------------------------------- projects
+
+# A project is a queue of its own: configuration in <root>/projects/<name>, state in <root state>-<name>.
+# "default" is the root itself. BERTH_INSTANCE is the project whose variables are in the environment.
+select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
+  local current=${BERTH_INSTANCE:-} root state
+  PROJECT=${1:-${BERTH_PROJECT:-default}}
+  case "$PROJECT" in ''|[!A-Za-z]*|*[!A-Za-z0-9_-]*) die "invalid project name '$PROJECT'" ;; esac
+  root=${BERTH_ROOT_CONFIG:-${BERTH_CONFIG:-$HOME/.config/berth}}
+  state=${BERTH_ROOT_STATE:-${BERTH_STATE:-/tmp/berth-$(id -u)}}
+  # coming from a job of another project: what that one exported does not apply here
+  if [ -n "$current" ] && [ "$current" != "$PROJECT" ]; then
+    # only for what takes a slot: status, or the Claude Code hook, must never be refused
+    case "$3: ${BERTH_CHAIN:-} " in build:*" $PROJECT "*|run:*" $PROJECT "*|reserve:*" $PROJECT "*)
+      die "a job of '$PROJECT' is waiting for this one: asking it for a slot could deadlock" ;;
+    esac
+    unset BERTH_CONFIG BERTH_STATE BERTH_RESOURCES BERTH_BUILD_SLOTS BERTH_RUN_SLOTS BERTH_JOBS BERTH_NO_BUILD BERTH_TICKET BERTH_URGENT
+    [ "$PROJECT" = default ] && export BERTH_CONFIG=$root BERTH_STATE=$state
+  fi
+  if [ "$PROJECT" != default ]; then
+    [ "$2" = 0 ] || [ -d "$root/projects/$PROJECT" ] || die "unknown project '$PROJECT' (create it with: berth project add $PROJECT)"
+    [ "$current" = "$PROJECT" ] || unset BERTH_RESOURCES
+    export BERTH_CONFIG=$root/projects/$PROJECT BERTH_STATE=$state-$PROJECT
+  fi
+  export BERTH_PROJECT=$PROJECT BERTH_INSTANCE=$PROJECT BERTH_ROOT_CONFIG=$root BERTH_ROOT_STATE=$state
+  CONF=${BERTH_CONFIG:-$root}
+  RESOURCES=${BERTH_RESOURCES:-$CONF/resources}
 }
 
 # ---------------------------------------------------------------- configuration
@@ -275,15 +306,17 @@ wait_for_xcode() {
 
 field() { sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//'; } # <file> <key>
 
-definitions() { # <folder> <disabled key> <variable>: files in force; yours replace the packaged ones by name
-  local f n off
+definitions() { # <folder> <disabled key> <variable>: files in force, by name: project, then yours, then packaged
+  local f n off seen=" " from
   off=" $(cfg "$3" "$2" "") "
-  for f in "$CONF/$1"/*.conf "$DIR/../share/$1"/*.conf; do
-    [ -f "$f" ] || continue
-    n=${f##*/}; n=${n%.conf}
-    case "$off" in *" $n "*) continue ;; esac
-    case "$f" in "$DIR"/*) [ -f "$CONF/$1/$n.conf" ] && continue ;; esac
-    echo "$f"
+  for from in "$CONF" "${BERTH_ROOT_CONFIG:-$CONF}" "$DIR/../share"; do
+    for f in "$from/$1"/*.conf; do
+      [ -f "$f" ] || continue
+      n=${f##*/}; n=${n%.conf}
+      case "$off$seen" in *" $n "*) continue ;; esac
+      seen="$seen$n "
+      echo "$f"
+    done
   done
 }
 
@@ -461,8 +494,12 @@ END
   local what=$prog start job timer rc
   for x in build build-for-testing test-without-building docbuild archive test; do has_word "$x" "$@" && { what="$prog $x"; break; }; done
   start=$(date +%s)
+  # berth commands inside the job go to this project, or to the one in jobs_use
+  local children niced=(nice -n 10)
+  children=$(cfg BERTH_JOBS_USE jobs_use "$PROJECT")
+  [ -z "${BERTH_NICED:-}" ] || niced=() # a job inside a job is not lowered twice
   set -m
-  nice -n 10 "$@" 5>&- &
+  BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" 5>&- &
   job=$!
   ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
   timer=$!
@@ -582,8 +619,14 @@ owner_name() { printf '%s' "$1" | tr '/[:space:]' '-'; }
 OWNER=$(owner_name "${BERTH_OWNER:-$(basename "$PWD")-$PPID}")
 python() { local script=$1; shift; exec python3 -I -B "$DIR/$script" "$@"; }
 
+project=""
+if [ "${1:-}" = --project ]; then project=${2:?name the project (berth project list)}; shift 2; fi
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+case "$cmd" in
+  project|projects|hook|version|--version|instructions|help|-h|--help|'') select_project "$project" 0 "$cmd" ;;
+  *) select_project "$project" 1 "$cmd" ;;
+esac
 case "$cmd" in
   build|run)
     machine="" class=""
@@ -620,6 +663,7 @@ case "$cmd" in
   dashboard) prepare; python dashboard.py "$@" ;;
   cleanup) prepare; python cleanup.py "$@" ;;
   init) python claude_code.py init "$@" ;;
+  project|projects) prepare; python projects.py "$@" ;;
   hook) python claude_code.py hook "$@" ;; # runs on every shell command: no configuration loading here
   instructions) exec cat "$DIR/../share/CLAUDE.snippet.md" ;;
   version|--version) echo "berth $VERSION" ;;

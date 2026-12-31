@@ -325,6 +325,37 @@ Commands receive `$id`, `$port` (what follows the last `-`) and `$name`. They ru
 
 To use an Android SDK in another folder, `ANDROID_HOME` is enough. `berth setup` and `berth resource add --create` still know how to *create* only iOS simulators.
 
+## Projects
+
+A project is a second berth on the same machine: its own slots, queue, resources, configuration, watchdog and dashboard. An orchestrator can keep a queue for its agents apart from the queue of what they build.
+
+```bash
+berth project add agents --jobs-use default
+```
+
+```bash
+berth --project agents config set run_slots 4
+```
+
+```bash
+berth --project agents config set timeout_min 480
+```
+
+```bash
+berth --project agents run -- claude -p "fix the failing test"
+```
+
+`--jobs-use default` says that a plain `berth build` typed by the agent goes to the default queue, not to the agents' one. Without it, the commands inside a job stay in the job's project, where a build cannot be asked for while holding a run slot.
+
+| Command | What it does |
+|---|---|
+| `berth project add <name> [--jobs-use <project>]` | creates it, with a dashboard port of its own |
+| `berth project list` | projects, ports and the dashboards that are up |
+| `berth project rm <name>` | deletes its configuration, if nothing is running |
+| `berth --project <name> <command>` | any command in that project; `BERTH_PROJECT=<name>` does the same |
+
+Configuration lives in `~/.config/berth/projects/<name>/`. Rules, device kinds and cleanup rules you wrote for the default apply to every project, and a file with the same name in the project replaces them. Resources are not shared: **do not list the same device in two projects**, because neither sees the other's reservation. Slots are not added up across projects either, and `timeout_min` (60 by default) applies to agents too. With `--on`, the other machine needs a project of the same name.
+
 ## Cleanup
 
 Off by default. `berth cleanup` only lists; `--delete` removes; `--rules` shows where it looks. The paths are in `.conf` files in `share/cleanup/`, and yours go in `~/.config/berth/cleanup/`, with the same replace-by-name rule. To stop using some:

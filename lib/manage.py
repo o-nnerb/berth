@@ -15,6 +15,7 @@ KEYS = {
     'disk_target_gb': ('free GB at which cleanup stops', 'twice the risk', 0),
     'disk_critical_gb': ('free GB below which cleanup also deletes download caches', 'half the risk', 0),
     'port': ('dashboard port', '8770', 1),
+    'jobs_use': ('project that berth commands inside jobs go to', 'the same one', None),
     'notify': ('screen notifications (1 or 0)', '1', 0),
     'wait_for_xcode': ('a build waits for your open Xcode to finish compiling (1 or 0)', '1', 0),
     'lock_options': ('options whose folder one command at a time may use', '-derivedDataPath', None),

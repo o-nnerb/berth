@@ -245,6 +245,9 @@ def state():
         slots.append(v)
     outside = []
     for i, p in procs.items():
+        if CORE in p['cmd']:
+            in_slots.update(tree(i, children))
+    for i, p in procs.items():
         if name_of(p['cmd']) in ('xcodebuild', 'swift-build', 'swift-test') and i not in in_slots:
             if any(x in p['cmd'] for x in ('-showBuildSettings', ' -list', '-resolvePackageDependencies')):  # does not compile
                 continue
@@ -257,6 +260,7 @@ def state():
                             'seconds': int(c[3]), 'rc': int(c[4]), 'command': c[5]})
     return {
         'time': time.strftime('%H:%M:%S'),
+        'project': os.environ.get('BERTH_PROJECT', 'default'),
         'load': round(os.getloadavg()[0]), 'cores': os.cpu_count(),
         'compilers': sum(name_of(p['cmd']) in COMPILERS for p in procs.values()),
         'cpu': cpu_total(),
@@ -319,6 +323,7 @@ async function refresh(){
     $('machine').replaceChildren(
       meter('CPU',e.cpu+'%',e.cpu/100,high?'warn':'ok','load '+e.load+' on '+e.cores+' cores · '+e.compilers+' compilers'),
       meter('Memory',m.used.toLocaleString('en-US')+' of '+m.total+' GB',m.used/m.total,pressure[1],pressure[0]+' · swap '+m.swap.toLocaleString('en-US')+' GB · peak '+m.peak.toLocaleString('en-US')+' GB'));
+    const name=e.project==='default'?'Berth':'Berth · '+e.project;document.title=name;document.querySelector('h1').textContent=name;
     const t=$('top');t.textContent=e.disk+' GB free on disk'+(e.disk<e.risk?' · AT RISK (limit '+e.risk+' GB)':'')+' · '+e.time;t.className=e.disk<e.risk?'bad':'muted';
     for(const g of ['','other']){const c=e.slots.filter(v=>v.group===g);$(g||'slots').replaceChildren(...c.map(card));if(g)$('block-'+g).hidden=!c.length}
     const names=[...new Set(e.slots.map(v=>v.group).filter(g=>g.startsWith('group:')))];
