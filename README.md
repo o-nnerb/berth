@@ -106,6 +106,8 @@ berth run --resource port -- sh -c 'PORT={id} npm run e2e'
 
 Variables: `BERTH_OWNER` (who is asking), `BERTH_URGENT=1` (jumps ahead of those waiting, without stopping running jobs), `BERTH_TICKET` (redoes a cancelled request without losing its place). The command receives `BERTH_JOBS`, `BERTH_UDID` and `BERTH_ID`.
 
+A job may call berth again (a script that calls `berth build`, a Gradle that starts another one). The inner request uses what the job already holds: its slot, its device, its tool and folder locks. Anything it does not hold, it takes only if free; where waiting could deadlock, it is refused instead. That includes a second device of another class, and a `reserve` with no slot left. Between projects, a request that would wait for a project that is already waiting for yours is refused.
+
 A `run` by the owner of a reservation uses it, and only for the resource it holds: asking for another class is refused until the reservation is released. While such a job runs, the reservation does not expire or go to someone else, even if released.
 
 Cancelling berth (Ctrl+C, `TERM`) or reaching `timeout_min` sends `TERM` to the job and, after `kill_after_s` seconds (10), `KILL`. The slot and the device are released only once the job is gone.
@@ -423,7 +425,9 @@ berth config set cleanup 1
 
 ## Several users on one machine
 
-Each user has their own queue, configuration and watchdog (state in `/tmp/berth-<uid>`, readable only by them). Simulators are already per user. **Slots are not added up across users**: if two use it at the same time, lower `build_slots` and `run_slots` for each.
+Each user has their own queue, configuration and watchdog (state in `~/.local/state/berth`, readable only by them). Simulators are already per user. **Slots are not added up across users**: if two use it at the same time, lower `build_slots` and `run_slots` for each.
+
+Up to 1.0.1 the state was in `/tmp/berth-<uid>`. The old and new versions do not see each other's queue, so update when nothing is running.
 
 ## Development
 
