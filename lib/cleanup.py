@@ -3,11 +3,13 @@
 
   berth cleanup            dry run: lists what it would delete, first to last
   berth cleanup --delete   deletes in order until the disk is back to the target free space
+  berth cleanup --rules    what it looks at: share/cleanup/ and yours
 
 Off by default. With cleanup=1 the watchdog calls it when the disk reaches the risk limit
-(disk_risk_gb). It never touches code, archives, AVDs, or apps and logins inside simulators.
+(disk_risk_gb). The paths come from the rules; the packaged ones never touch code, archives, AVDs, or apps and logins
+inside simulators.
 """
-import fcntl, glob, json, os, shutil, subprocess, sys
+import fcntl, glob, os, re, shutil, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -17,24 +19,48 @@ RISK = common.risk_gb()
 TARGET = common.number('BERTH_DISK_TARGET_GB', 'disk_target_gb', RISK * 2)  # stop deleting once here
 CRITICAL = common.number('BERTH_DISK_CRITICAL_GB', 'disk_critical_gb', RISK / 2)  # below this, downloads go too
 IDLE_HOURS = common.number('BERTH_CLEANUP_IDLE_HOURS', 'cleanup_idle_hours', 3)  # folder not written for this long
-SIMULATORS = HOME + '/Library/Developer/CoreSimulator/Devices'
-SIMULATOR_JUNK = ('data/Library/Application Support/PRBPosterExtensionDataStore',  # iOS wallpaper data, grows without end
-                  'data/Library/Caches/com.apple.coresymbolicationd')  # crash symbols
 
 
 def roots():
-    """Project folders in which to look for Swift package .build folders. Empty = do not look."""
+    """Project folders in which to look. Empty = do not look."""
     text = common.config('BERTH_CLEANUP_ROOT', 'cleanup_root', '')
-    return [os.path.expanduser(p) for p in text.split(':') if p.strip()]
+    return [p for p in text.split(':') if p.strip()]
 
 
-def package_builds(root, depth=5):
-    """.build next to a Package.swift, up to `depth` levels below the root."""
-    base = root.rstrip('/').count('/')
-    for folder, subs, files in os.walk(root):
-        if '.build' in subs and 'Package.swift' in files:
-            yield os.path.join(folder, '.build')
-        subs[:] = [] if folder.count('/') - base >= depth else [x for x in subs if x not in ('.build', '.git', 'node_modules')]
+def values(path, key):
+    """Every value of a key that may repeat."""
+    lines = (line.strip().split('=', 1) for line in common.read(path).splitlines())
+    return [x[1].strip() for x in lines if len(x) == 2 and x[0].strip() == key]
+
+
+def expand(path):
+    return os.path.normpath(os.path.expanduser(os.path.expandvars(path.strip())))
+
+
+def safe(folder):
+    """Rules are written by hand: never the home folder or above it, the first level of the disk,
+    a path with a variable that is not set, or berth's own folders."""
+    if not os.path.isabs(folder) or '$' in folder or folder.count(os.sep) < 2:
+        return False
+    real, home = os.path.realpath(folder), os.path.realpath(HOME)
+    if (home + os.sep).startswith(real.rstrip(os.sep) + os.sep):
+        return False
+    return not any((real + os.sep).startswith(os.path.realpath(x) + os.sep) for x in (STATE, common.CONF))
+
+
+def search(top, name, beside, depth=5):
+    """Folders called `name` next to a file called `beside`, up to `depth` levels below the root."""
+    base = top.rstrip('/').count('/')
+    for folder, subs, files in os.walk(top):
+        if name in subs and (not beside or beside in files):
+            yield os.path.join(folder, name)
+        subs[:] = [] if folder.count('/') - base >= depth else [x for x in subs if x not in (name, '.build', '.git', 'node_modules')]
+
+
+def cleanup_rules():
+    def order(rule):
+        return int(rule['order']) if rule.get('order', '').isdigit() else 100, rule['key']
+    return sorted(common.enabled_definitions('cleanup'), key=order)
 
 
 def free():
@@ -42,7 +68,10 @@ def free():
 
 
 def output(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True).stdout
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True).stdout
+    except FileNotFoundError:  # no xcrun or pgrep here
+        return ''
 
 
 def size_gb(p):
@@ -53,7 +82,7 @@ def size_gb(p):
 
 
 def process_list():
-    return output('ps', '-axo', 'command=')
+    return output('ps', '-ww', '-axo', 'command=')
 
 
 def grab(lock):
@@ -82,41 +111,43 @@ def in_use(folder):
     return bool(output('find', folder, '-mmin', f'-{int(IDLE_HOURS * 60)}', '-print', '-quit').strip())
 
 
-def shut_down_simulators():
+def folders_of(rule, ident=None):
+    """The folders a rule names now, oldest first."""
+    if rule.get('find'):
+        found = [f for top in values(rule['file'], 'under') or roots()
+                 for f in search(expand(top), rule['find'], rule.get('beside'))]
+    else:
+        patterns = [p.replace('{id}', ident) if ident else p for p in values(rule['file'], 'path')]
+        found = [f for p in patterns for f in glob.glob(expand(p))]
+    return sorted({f for f in found if os.path.isdir(f) and safe(f)}, key=os.path.getmtime)
+
+
+def busy(rule):
+    """Is a process running that the rule says to wait for?"""
+    pattern = rule.get('unless')
+    if not pattern:
+        return False
     try:
-        listed = json.loads(output('xcrun', 'simctl', 'list', 'devices', '-j'))['devices']
-    except (ValueError, KeyError):
-        return []
-    return [(d['udid'], d['name']) for group in listed.values() for d in group if d.get('state') == 'Shutdown']
+        return any(re.search(pattern, line) for line in process_list().splitlines())
+    except re.error:
+        return True  # a rule that cannot be checked deletes nothing
 
 
 def candidates(critical):
-    """(group, folder, lock that must be free) in the order they should go."""
-    # 1. junk iOS piles up inside a shut down simulator: apps and logins are not touched
-    for udid, name in shut_down_simulators():
-        for sub in SIMULATOR_JUNK:
-            yield f'iOS junk in {name}', f'{SIMULATORS}/{udid}/{sub}', 'dev-' + udid
-    # 2. per-session DerivedData, oldest first
-    folders = [p for p in glob.glob(HOME + '/.cache/*') if os.path.isdir(p) and (p.endswith('-dd') or '-dd-' in p or p.endswith('-spm'))]
-    for p in sorted(folders, key=os.path.getmtime):
-        yield 'session DerivedData', p, folder_lock(p)
-    # 3. Xcode's default DerivedData, only with Xcode closed
-    if not output('pgrep', '-x', 'Xcode').strip():
-        for p in sorted(glob.glob(HOME + '/Library/Developer/Xcode/DerivedData/*'), key=os.path.getmtime):
-            if os.path.isdir(p):
-                yield 'Xcode DerivedData', p, folder_lock(p)
-    # 4. package .build folders, only in the project folders you named
-    for p in sorted((b for r in roots() for b in package_builds(r)), key=os.path.getmtime):
-        yield 'package .build', p, None
-    for p in (HOME + '/Library/Caches/Homebrew', HOME + '/.cache/tuist'):
-        yield 'tool cache', p, None
-    # 5. disk almost full: what comes back by downloading
-    if critical:
-        yield 'SwiftPM cache (downloads again)', HOME + '/Library/Caches/org.swift.swiftpm', None
-        yield 'swifterpm cache (downloads again)', HOME + '/.cache/swifterpm', None
-        if 'GradleWrapperMain' not in process_list():
-            yield 'Gradle cache (downloads again)', HOME + '/.gradle/caches', None
-        yield 'physical iPhone symbols (rebuilt on connect)', HOME + '/Library/Developer/Xcode/iOS DeviceSupport', None
+    """(group, folder, lock that must be free) in the order the rules give."""
+    for rule in cleanup_rules():
+        label = rule.get('label', rule['key'])
+        if (rule.get('critical') == '1' and not critical) or busy(rule):
+            continue
+        if rule.get('ids'):  # one set of folders per device, each only while nobody has it
+            for line in common.device_command(rule, 'ids'):
+                ident, _, name = line.partition('\t')
+                if common.ID_PATTERN.fullmatch(ident):
+                    for folder in folders_of(rule, ident):
+                        yield label.replace('{name}', name), folder, 'dev-' + ident
+            continue
+        for folder in folders_of(rule):
+            yield label, folder, folder_lock(folder) if rule.get('lock') == 'folder' else None
 
 
 def clean(delete, report=print):
@@ -150,8 +181,15 @@ def clean(delete, report=print):
 
 def main():
     delete = '--delete' in sys.argv
+    if sys.argv[1:] == ['--rules']:
+        off = common.config('BERTH_DISABLED_CLEANUP', 'disabled_cleanup', '').split()
+        for name, path, own in common.definitions('cleanup'):
+            r = common.pairs(path)
+            what = values(path, 'path') or [f"{r.get('find')} beside {r.get('beside', 'anything')}"]
+            print(f"{name}{' (yours)' if own else ''}{' [off]' if name in off else ''}: {', '.join(what)}")
+        return print('your rules:', os.path.join(common.CONF, 'cleanup'))
     if set(sys.argv[1:]) - {'--delete'}:
-        sys.exit('usage: berth cleanup [--delete]')
+        sys.exit('usage: berth cleanup [--delete | --rules]')
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     single = open(os.path.join(STATE, 'cleanup.lock'), 'a')
     try:

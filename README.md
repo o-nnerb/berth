@@ -1,6 +1,6 @@
 # Berth
 
-A local queue for builds, tests and shared resources, for several sessions (people, agents, scripts) on the same Mac. A *berth* is a ship's place at the quay: each one waits its turn.
+A local queue for builds, tests and shared resources, for several sessions (people, agents, scripts) on the same machine, macOS or Linux. A *berth* is a ship's place at the quay: each one waits its turn.
 
 Too much parallelism freezes the machine and ends up slower than running one after another. Berth keeps a fixed number of slots, serves them in arrival order and gives each simulator, emulator, port or database one owner at a time.
 
@@ -8,15 +8,26 @@ Too much parallelism freezes the machine and ends up slower than running one aft
 - **Resources**: iOS simulators, Android emulators or any set of items (ports, databases, environments).
 - **Rules per tool**: Xcode, SwiftPM, Gradle, Maven, Cargo, Go, .NET, CMake, Jest, Vitest, Playwright and the ones you write. A command without a rule is queued too.
 - **Claude Code hook** (`berth init`) that sends heavy commands to the queue.
-- **Other Macs** over SSH, including through a Thunderbolt or USB4 cable.
+- **Other machines** over SSH, including through a Thunderbolt or USB4 cable.
 - **Watchdog** that fixes leftovers and warns about a stuck slot or a full disk. It never kills a process.
 - **Dashboard** on localhost, read only.
 
 ## Requirements
 
-macOS 26 (Tahoe) or later, Xcode 26 or later and Homebrew. Berth uses the `python3` and `perl` that come with them; there is nothing else to install.
+- **macOS**: 26 (Tahoe) or later, Xcode 26 or later and Homebrew. Berth uses the `python3` and `perl` that come with them; there is nothing else to install.
+- **Linux**: `bash`, `perl`, `python3` and `ps` (package `procps`). Homebrew is optional. `ssh` and `rsync` are only needed to send work to another machine, and `notify-send` for desktop alerts.
+
+On Windows, only WSL2 is expected to work, as Linux; it has not been tested, and builds started outside WSL are not seen by the queue.
+
+| On Linux | |
+|---|---|
+| iOS simulators | not available: they need a Mac |
+| Android emulators | the SDK is looked for in `ANDROID_HOME`, then `~/Android/Sdk` ([device kinds](#device-kinds)) |
+| Alerts | `notify-send` if there is one; always in `berth status` and the dashboard |
 
 ## Install
+
+With Homebrew, on macOS or Linux:
 
 ```bash
 brew tap o-nnerb/berth https://github.com/o-nnerb/berth
@@ -34,6 +45,16 @@ brew install o-nnerb/berth/berth
 
 ```bash
 berth setup --dry-run
+```
+
+Without Homebrew, on Linux, clone the repository and link the command into a folder of your `PATH`:
+
+```bash
+git clone https://github.com/o-nnerb/berth ~/.local/share/berth
+```
+
+```bash
+mkdir -p ~/.local/bin && ln -s ~/.local/share/berth/bin/berth ~/.local/bin/berth
 ```
 
 To update: `brew update` and `brew upgrade berth`. To publish a new version, change `version` in `Formula/berth.rb` and `VERSION` in `lib/berth-core.sh`.
@@ -122,11 +143,11 @@ Starts the dashboard in the background, if it is not already up, and opens `http
 
 Change the port with `berth config set port 9000`.
 
-## Other Macs
+## Other machines
 
-Send a build or a test run to another Mac. Berth copies the current folder there with `rsync` and that machine's own berth queues the command, so slots and simulators are counted where the work happens.
+Send a build or a test run to another machine (Mac or Linux). Berth copies the current folder there with `rsync` and that machine's own berth queues the command, so slots and simulators are counted where the work happens.
 
-**On the other Mac**: install berth, run `berth setup`, turn on *System Settings → General → Sharing → Remote Login* and authorize your SSH key.
+**On the other machine**: install berth, run `berth setup`, turn on SSH (on a Mac, *System Settings → General → Sharing → Remote Login*) and authorize your SSH key.
 
 **By cable**: connect the two Macs with a Thunderbolt or USB4 cable and macOS creates a *Thunderbolt Bridge* network between them; use the other Mac's `name.local` or its address on that network. A charge-only or plain USB 2 cable does not create a network, and SSH needs one.
 
@@ -158,7 +179,7 @@ Things to know:
 - The copy lives in `~/berth-remote/<name>-<id>/`: `src` mirrors your folder, `dd` is its DerivedData (`{dd}` in the command).
 - **Not copied**: `.git`, `.build`, `DerivedData`, `xcuserdata`, `.env*`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, and whatever you list in `.berthignore`. Everything else goes, so list any other secret there, and only send a project to a machine that may hold it.
 - Code signing, provisioning and dependencies are whatever that machine has.
-- Ctrl+C here stops the job there. The other Mac needs free disk space (`remote_min_disk_gb`, 10 by default).
+- Ctrl+C here stops the job there. The other machine needs free disk space (`remote_min_disk_gb`, 10 by default).
 
 ## Settings
 
@@ -272,9 +293,69 @@ guard=build
 
 The rule is chosen by the name of the program you give the queue. In `npm run build` the program is `npm`: to limit what it calls inside, use `env` or `"$BERTH_JOBS"` in the script.
 
+## Device kinds
+
+What berth does with a simulator or emulator is not in its code: each kind is a `.conf` file in `share/devices/`. Yours go in `~/.config/berth/devices/`; one with the same name replaces the packaged one, and a new name adds a kind. So a new SDK, or one installed somewhere else, needs no new version of berth.
+
+```
+title=Headsets
+match=hmd-*
+prelude=sdk="$HOME/xr-sdk"
+shutdown="$sdk/bin/hmd" -s "$id" off
+```
+
+```bash
+berth resource add headset hmd-1
+```
+
+| Field | Meaning |
+|---|---|
+| `match` | ids of this kind (shell patterns) |
+| `title` | heading on the dashboard |
+| `prelude` | shell line run before each command, to find the SDK |
+| `reset` | after each use of a shared device |
+| `shutdown` | after use, if nobody is waiting |
+| `erase` | before and after each use, for classes listed in `disposable=` |
+| `name_key` | `name_key=avd` makes `avd.<id>=Name` in the resources file available as `$name` |
+| `start_hint` | prints how to start the device, shown on `reserve` |
+| `list` | prints the images installed (only the `android` kind: `berth setup` reads it) |
+| `process`, `process_child` | regular expressions, with `{id}` and `{port}`, for the processes whose CPU shows the job is alive |
+
+Commands receive `$id`, `$port` (what follows the last `-`) and `$name`. They run as you: treat the file like a script. `berth config set disabled_devices <name>` turns a kind off.
+
+To use an Android SDK in another folder, `ANDROID_HOME` is enough. `berth setup` and `berth resource add --create` still know how to *create* only iOS simulators.
+
 ## Cleanup
 
-Off by default. `berth cleanup` only lists; `--delete` removes what rebuilds itself (idle DerivedData, caches). To also clean Swift package `.build` folders and turn on automatic cleanup at the risk limit:
+Off by default. `berth cleanup` only lists; `--delete` removes; `--rules` shows where it looks. The paths are in `.conf` files in `share/cleanup/`, and yours go in `~/.config/berth/cleanup/`, with the same replace-by-name rule. To stop using some:
+
+```bash
+berth config set disabled_cleanup "gradle-cache swiftpm-cache"
+```
+
+Add your own, for example `~/.config/berth/cleanup/node.conf`:
+
+```
+label=node_modules
+find=node_modules
+beside=package.json
+under=~/Projects
+```
+
+| Field | Meaning |
+|---|---|
+| `path` | a folder, with `~`, `$VARIABLES` and `*`; may repeat |
+| `find`, `beside`, `under` | folders with that name next to that file, under those folders (without `under`: `cleanup_root`) |
+| `label` | name in the listing |
+| `order` | lower goes first (100 if missing) |
+| `critical=1` | only when the disk is almost full |
+| `unless` | skip while a running command line matches this regular expression |
+| `lock=folder` | skip a folder that a queued command is using |
+| `ids` | command printing `id<tab>name`; then `{id}` in `path` is one device, skipped while the queue has it |
+
+Whatever a rule says, the home folder and anything above it, the first level of the disk and berth's own folders are never deleted, and a folder written recently (`cleanup_idle_hours`) is left alone. **Anything else your rule names can be deleted**: run `berth cleanup` without `--delete` first.
+
+The packaged rule for Swift package `.build` folders only looks where you say. To turn on automatic cleanup at the risk limit:
 
 ```bash
 berth config set cleanup_root ~/Projects
@@ -284,7 +365,7 @@ berth config set cleanup_root ~/Projects
 berth config set cleanup 1
 ```
 
-## Several users on one Mac
+## Several users on one machine
 
 Each user has their own queue, configuration and watchdog (state in `/tmp/berth-<uid>`, readable only by them). Simulators are already per user. **Slots are not added up across users**: if two use it at the same time, lower `build_slots` and `run_slots` for each.
 
@@ -293,6 +374,8 @@ Each user has their own queue, configuration and watchdog (state in `/tmp/berth-
 ```bash
 /usr/bin/python3 -B -m unittest discover -s tests
 ```
+
+CI runs them on macOS and Ubuntu.
 
 The tests use fake state, configuration, HOME, `xcrun`, `adb`, `emulator`, `ssh` and `rsync`: they touch no simulator, no queue in use and no other machine. They take about 4 minutes.
 

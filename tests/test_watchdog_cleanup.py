@@ -101,6 +101,37 @@ class Cleanup(InProcess):
         self.assertFalse(self.exists('package'))
         self.assertTrue(self.exists('other'))
 
+    def test_your_own_rule_names_the_paths(self):
+        self.put('projects/web/node_modules/junk', 'x')
+        self.put('projects/web/package.json', '')
+        self.put('conf/cleanup/node.conf', f'label=node\nfind=node_modules\nbeside=package.json\nunder={self.tmp}/projects\n')
+        self.put('conf/cleanup/mine.conf', f'path={self.tmp}/projects/oth*/.build\n')
+        for folder, subs, files in os.walk(f'{self.tmp}/projects', topdown=False):
+            for n in files + subs:
+                os.utime(os.path.join(folder, n), (1, 1))
+            os.utime(folder, (1, 1))
+        self.clean(True)
+        self.assertFalse(os.path.exists(f'{self.tmp}/projects/web/node_modules'))
+        self.assertFalse(self.exists('other'))
+        self.assertTrue(self.exists('package'))
+
+    def test_a_rule_turned_off_or_replaced_is_not_applied(self):
+        self.put('home/.cache/tuist/junk', 'x')
+        os.utime(f'{self.tmp}/home/.cache/tuist/junk', (1, 1))
+        os.utime(f'{self.tmp}/home/.cache/tuist', (1, 1))
+        self.put('conf/config', 'disabled_cleanup=tool-caches\n')
+        self.assertNotIn('tuist', self.clean(False))
+        self.put('conf/config', '')
+        self.assertIn('tuist', self.clean(False))
+        self.put('conf/cleanup/tool-caches.conf', 'label=nothing\n')
+        self.assertNotIn('tuist', self.clean(False))
+
+    def test_never_the_home_folder_or_above(self):
+        self.put('conf/cleanup/bad.conf', 'path=~\npath=/\npath=/tmp\npath=$NOT_SET/x\npath=relative\n'
+                 f'path={self.tmp}\npath={self.tmp}/state\n')
+        self.assertEqual(self.clean(True).strip(), '[]')
+        self.assertTrue(os.path.isdir(self.env['HOME']))
+
 
 if __name__ == '__main__':
     unittest.main()

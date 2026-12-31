@@ -1,7 +1,7 @@
 """This machine's iOS simulators and Android AVDs: list, pick and create. Nothing is ever deleted."""
-import json, os, re, subprocess
+import json, re, subprocess
 
-from common import HOME
+import common
 
 
 class Failure(Exception):
@@ -86,17 +86,10 @@ def create(name, model, rt):
     return r.stdout.strip()
 
 
-def emulator():
-    sdk = os.environ.get('ANDROID_HOME') or os.path.join(HOME, 'Library', 'Android', 'sdk')
-    return os.path.join(sdk, 'emulator', 'emulator')
-
-
 def avds():
-    try:
-        r = subprocess.run([emulator(), '-list-avds'], capture_output=True, text=True)
-    except OSError:
-        return []
-    return [x.strip() for x in r.stdout.splitlines() if x.strip() and ' ' not in x.strip() and '|' not in x]
+    lines = [line for kind in common.enabled_definitions('devices') if kind['key'] == 'android'
+             for line in common.device_command(kind, 'list')]
+    return [x.strip() for x in lines if x.strip() and ' ' not in x.strip() and '|' not in x]
 
 
 def avd_class(name):
