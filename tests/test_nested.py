@@ -108,6 +108,15 @@ class Killed(Sandbox):
         self.still_waiting('b')
         self.open_gate('a'), self.wait_start('b')
 
+    def test_its_time_limit_goes_away_with_the_job(self):
+        self.kill_berth('build', '--', *self.job('a', self.tmp))  # the folder names this test's processes
+        def left():
+            out = subprocess.run(['ps', '-ww', '-axo', 'command='], capture_output=True, text=True).stdout
+            return [x for x in out.splitlines() if 'berth-core.sh' in x and self.tmp in x]
+        self.assertTrue(left())
+        self.open_gate('a')
+        self.wait_for(lambda: not left(), 'nothing of berth to be left')
+
     def test_a_reservation_waits_for_its_job(self):
         self.berth('reserve', 'ipad', 'a')
         self.kill_berth('run', '--sim', 'ipad', '--', *self.job('a', '{udid}'))

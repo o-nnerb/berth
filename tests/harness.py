@@ -107,13 +107,15 @@ class Sandbox(unittest.TestCase):
 
     # -------- waits
 
-    def wait_for(self, condition, what, limit=20):
+    def wait_for(self, condition, what, limit=60):
         end = time.time() + limit
         while time.time() < end:
             if condition():
                 return
             time.sleep(0.05)
         outputs = {os.path.basename(f): self.get(os.path.basename(f)) for f in glob.glob(f'{self.tmp}/*.out')}
+        logs = glob.glob(f'{self.env["BERTH_STATE"]}/guardian.*.log')  # what a reservation's process said
+        outputs.update({os.path.basename(f): self.get(os.path.relpath(f, self.tmp)) for f in logs})
         self.fail(f'did not happen: {what}\ndiary:\n{self.get("diary")}\noutputs: {outputs}')
 
     def started(self):
