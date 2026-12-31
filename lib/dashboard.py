@@ -251,8 +251,9 @@ def state():
     for i, p in procs.items():
         if CORE in p['cmd']:
             in_slots.update(tree(i, children))
+    is_outside = common.outside_checker()
     for i, p in procs.items():
-        if i not in in_slots and common.outside_queue(name_of(p['cmd']), p['cmd']):
+        if i not in in_slots and is_outside(name_of(p['cmd']), p['cmd']):
             outside.append({'command': summary(p['cmd']), 'age': p['etime'], 'parent': summary(procs.get(p['ppid'], p)['cmd'])})
     history = []
     for line in read(os.path.join(STATE, 'history.tsv')).splitlines()[-12:]:

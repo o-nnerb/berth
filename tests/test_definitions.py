@@ -34,8 +34,9 @@ class Tools(InProcess):
         self.put('conf/rules/zig.conf', 'programs=zig\nprocesses=zig\ncompilers=zig-cc\noutside=zig\noutside_except=version\n')
         out = self.python("""
             import common, watchdog
-            print(common.outside_queue('zig', 'zig build'), common.outside_queue('zig', 'zig version'),
-                  common.outside_queue('xcodebuild', 'xcodebuild -list'), common.outside_queue('xcodebuild', 'xcodebuild build'),
+            outside = common.outside_checker()
+            print(outside('zig', 'zig build'), outside('zig', 'zig version'),
+                  outside('xcodebuild', 'xcodebuild -list'), outside('xcodebuild', 'xcodebuild build'),
                   watchdog.is_tool('/x/zig-cc a.c'), watchdog.is_tool('java GradleWrapperMain'), watchdog.is_tool('sleep 1'))
         """)
         self.assertEqual(out.split(), ['True', 'False', 'False', 'True', 'True', 'True', 'False'])
@@ -49,6 +50,21 @@ class Tools(InProcess):
             print(dashboard.summary('xcodebuild archive -scheme App'))
         """)
         self.assertEqual(out.strip(), 'xcodebuild archive App')
+
+    def test_a_rule_appends_to_the_command(self):
+        self.put('conf/rules/zig.conf', 'programs=zig\nappend=-Dfast -j1\nappend_when=build* -t+native*\nappend_unless=--release\n')
+        self.fake('zig')
+        for args in (['build'], ['-t', 'native-linux'], ['native'], ['build', '--release']):
+            self.berth('build', '--', 'zig', *args)
+        lines = [line.split(' ', 1)[1] for line in self.get('diary').splitlines()]
+        self.assertEqual(lines, ['build -Dfast -j1', '-t native-linux -Dfast -j1', 'native', 'build --release'])
+
+    def test_the_old_name_of_wait_for_ide_still_works(self):
+        self.put('conf/config', 'wait_for_xcode=0\n')
+        self.assertIn('wait_for_ide = 0  (yours)', self.berth('config'))
+        self.berth('config', 'set', 'wait_for_xcode', '1')
+        self.assertIn('wait_for_ide=1', self.get('conf/config'))
+        self.assertNotIn('wait_for_xcode', self.get('conf/config'))
 
 
 del InProcess  # imported only as a base: its own tests run from their file

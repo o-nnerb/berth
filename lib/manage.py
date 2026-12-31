@@ -17,8 +17,8 @@ KEYS = {
     'port': ('dashboard port', '8770', 1),
     'jobs_use': ('project that berth commands inside jobs go to', 'the same one', None),
     'notify': ('screen notifications (1 or 0)', '1', 0),
-    'wait_for_xcode': ('a build waits for your open IDE (Xcode) to finish compiling (1 or 0)', '1', 0),
-    'lock_options': ('options whose folder one command at a time may use', '-derivedDataPath', None),
+    'wait_for_ide': ('a build waits for your open IDE to finish compiling (1 or 0)', '1', 0),
+    'lock_options': ('options whose folder one command at a time may use', 'the ones in the tool rules', None),
     'disabled_rules': ('tool rules that are off', '', None),
     'disabled_devices': ('device kinds that are off', '', None),
     'disabled_cleanup': ('cleanup rules that are off', '', None),
@@ -27,6 +27,7 @@ KEYS = {
     'cleanup_root': ('project folders where cleanup looks for .build (separated by :)', '', None),
     'cleanup_idle_hours': ('hours without writes before cleanup considers a folder idle', '3', 0),
 }
+RENAMED = {'wait_for_xcode': 'wait_for_ide'}  # old name -> new; old files keep working
 COMPUTED = {'build_slots': 'BERTH_BUILD_SLOTS', 'run_slots': 'BERTH_RUN_SLOTS', 'jobs': 'BERTH_JOBS'}
 
 
@@ -41,6 +42,11 @@ def config(args):
     ap.add_argument('value', nargs='?')
     o = ap.parse_args(args)
     stored = common.pairs(common.config_file())
+    for old, new in RENAMED.items():
+        if old in stored:
+            stored.setdefault(new, stored[old])
+    o.key = RENAMED.get(o.key, o.key)
+    drop = {old: None for old, new in RENAMED.items() if new == o.key}
     if o.action == 'list':
         for k, (what, default, _) in KEYS.items():
             value = stored.get(k) or (os.environ.get(COMPUTED[k]) if k in COMPUTED else default)
@@ -51,7 +57,7 @@ def config(args):
     if o.key not in KEYS:
         fail(f'unknown key: {o.key}. Valid: {", ".join(KEYS)}')
     if o.action == 'unset':
-        configfiles.change_config({o.key: None})
+        configfiles.change_config({o.key: None, **drop})
         return print(f'{o.key} is back to the default')
     if o.value is None:
         fail(f'give the value: berth config set {o.key} <value>')
@@ -60,7 +66,7 @@ def config(args):
         fail(f'{o.key} must be a whole number, at least {minimum}')
     if '\n' in o.value:
         fail('the value cannot contain a line break')
-    configfiles.change_config({o.key: o.value})
+    configfiles.change_config({o.key: o.value, **drop})
     print(f'{o.key} = {o.value}')
 
 

@@ -200,8 +200,8 @@ berth config set disk_risk_gb 30
 | `timeout_min` | 60 (stops the job) |
 | `disk_risk_gb` | 20 |
 | `disk_target_gb`, `disk_critical_gb` | twice and half the risk |
-| `port`, `notify`, `wait_for_xcode` | 8770, 1, 1 |
-| `lock_options` | `-derivedDataPath` (add others: `--outDir`) |
+| `port`, `notify`, `wait_for_ide` | 8770, 1, 1 |
+| `lock_options` | what the tool rules say (`-derivedDataPath`); yours replaces them: `-derivedDataPath --outDir` |
 | `disabled_rules` | empty |
 | `remote_min_disk_gb` | 10 |
 | `cleanup`, `cleanup_root` | 0, empty |
@@ -368,8 +368,11 @@ What berth knows about a tool is in its rule too (see [tool rules](#tool-rules))
 | `processes`, `compilers` | process names of the tool and of its compilers: dashboard, and what the watchdog will not free a slot from |
 | `process_match` | the same, as a regular expression over the command line |
 | `outside`, `outside_except` | process names to report when they run outside the queue, and arguments that do not count |
-| `ide` | regular expression of the IDE whose compilations a build waits for (`wait_for_xcode=0` turns the wait off) |
+| `ide` | regular expression of the IDE whose compilations a build waits for (`wait_for_ide=0` turns the wait off) |
 | `daemons`, `daemons_when` | processes that compile for a job from outside it, and when to count them |
+| `append`, `append_arch` | words added to the command, and the only `uname -m` where they are |
+| `append_when`, `append_unless` | argument patterns that ask for it or prevent it; `-sdk+iphonesimulator*` means two in a row |
+| `lock_options` | options followed by a folder that one command at a time may use |
 | `shows`, `label_option`, `testing` | actions and option shown on the dashboard and history; the action that means tests are running |
 
 A rule of yours replaces the packaged one with the same name, fields included, so start from a copy.

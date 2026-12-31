@@ -24,8 +24,8 @@ def config_template():
 # disk_risk_gb=20
 # port=8770
 # notify=1
-# wait_for_xcode=1
-# lock_options=-derivedDataPath
+# wait_for_ide=1
+# lock_options=
 # disabled_rules=
 # disabled_devices=
 # disabled_cleanup=

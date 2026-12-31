@@ -99,10 +99,12 @@ def rule_pattern(field, every=False):
     return re.compile('|'.join(good)) if good else None
 
 
-def outside_queue(name, cmd):
-    """Is this a tool that a rule wants to see only inside the queue?"""
-    return any(name in r.get('outside', '').split() and not any(a in cmd.split() for a in r.get('outside_except', '').split())
-               for r in enabled_definitions('rules'))
+def outside_checker():
+    """A test for "is this a tool that a rule wants to see only inside the queue?". The rules are read once,
+    so ask for one per pass over the processes, not one per process."""
+    wanted = [(set(r['outside'].split()), set(r.get('outside_except', '').split()))
+              for r in enabled_definitions('rules') if r.get('outside')]
+    return lambda name, cmd: any(name in names and not skip.intersection(cmd.split()) for names, skip in wanted)
 
 
 def enabled_definitions(kind):
