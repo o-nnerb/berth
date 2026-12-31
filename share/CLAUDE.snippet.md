@@ -9,6 +9,7 @@ This machine is shared by parallel sessions. Queue heavy work with `berth`; a fi
 - Interactive use (simulator tools, `adb`): `UDID=$(berth reserve iphone <name>)`, use it, then `berth release <name>`.
 - `berth status` shows who holds each slot, who is waiting and the free disk space. If it warns about disk, tell the user.
 - A queued command may wait longer than the Bash timeout: use `run_in_background`.
+- `berth --project <name> ...` uses the separate queue of that project (`berth project list`). Inside a job, plain `berth` already goes to the right one.
 - Set `BERTH_OWNER=<name>` to identify the session. Set `BERTH_URGENT=1` only when the user asks.
 - Running on another machine (`berth build --on <machine> -- ...`) copies the folder there: only when the user asks for it.
 - Do not kill other sessions' processes or delete the queue state. An `ALERT` line in `status` is for the user.

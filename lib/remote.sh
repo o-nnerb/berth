@@ -73,7 +73,7 @@ mkdir -p $(printf %q "$src") $(printf %q "$data")" || exit 2
 echo \$\$ > ../job
 command -v caffeinate >/dev/null && { caffeinate -i -w \$\$ >/dev/null 2>&1 & }
 export BERTH_OWNER=$(printf %q "$OWNER")${BERTH_URGENT:+ BERTH_URGENT=1}
-exec berth $lane $resource --$quoted </dev/null"
+exec berth$([ "$PROJECT" = default ] || printf ' --project %s' "$PROJECT") $lane $resource --$quoted </dev/null"
 
   on_machine "$script" &
   ssh_job=$!

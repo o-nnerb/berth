@@ -5,6 +5,7 @@ MAC = sys.platform == 'darwin'
 HOME = os.path.expanduser('~')
 LIB = os.path.dirname(os.path.abspath(__file__))
 CONF = os.environ.get('BERTH_CONFIG') or os.path.join(HOME, '.config', 'berth')
+ROOT_CONF = os.environ.get('BERTH_ROOT_CONFIG') or CONF  # projects live under it and inherit its files
 RESOURCES = os.environ.get('BERTH_RESOURCES') or os.path.join(CONF, 'resources')
 STATE = os.environ.get('BERTH_STATE') or '/tmp/berth-%d' % os.getuid()
 CORE = 'berth-core.sh'  # a queue process is recognized by this name
@@ -65,7 +66,8 @@ def enabled():
 def definitions(kind):
     """(name, file in force, is the user's own) of share/<kind>/ and yours, sorted by name."""
     found = {}
-    for folder, own in ((os.path.join(LIB, '..', 'share', kind), False), (os.path.join(CONF, kind), True)):
+    for folder, own in ((os.path.join(LIB, '..', 'share', kind), False), (os.path.join(ROOT_CONF, kind), True),
+                        (os.path.join(CONF, kind), True)):
         for f in glob.glob(os.path.join(folder, '*.conf')):
             found[os.path.basename(f)[:-5]] = (os.path.normpath(f), own)
     return [(name, path, own) for name, (path, own) in sorted(found.items())]
