@@ -648,7 +648,15 @@ END
   BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
   job=$!
   echo "$job" > "$STATE/job.$$" # its process group: still there if berth is killed
-  ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job; wait_group $job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
+  # the time limit: it goes away with the job, so that a killed berth leaves nothing that would signal later
+  ( end=$((SECONDS + TIMEOUT_MIN * 60))
+    while kill -0 -- "-$job" 2>/dev/null; do
+      if [ $SECONDS -ge $end ]; then
+        echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2
+        kill -TERM -- "-$job"; wait_group $job; break
+      fi
+      sleep 1
+    done ) 3>&- 4>&- 5>&- 8>&- 9>&- &
   timer=$!
   set +m
   wait $job 2>/dev/null; rc=$? # quiet: bash would print "Killed" with the whole command line
@@ -670,8 +678,8 @@ END
     for t in $folder_locks; do release $fd "$t"; fd=$((fd - 1)); done
     [ -n "$device" ] && release 8 "dev-$device"
   else
-    rm -f "$use"
     [ ! -e "$mark" ] || touch "$mark" # used just now: its time starts again
+    rm -f "$use"
   fi
   exit $rc
 }
