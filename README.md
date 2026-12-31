@@ -182,7 +182,7 @@ berth run --on mini --sim iphone -- xcodebuild test-without-building -scheme App
 Things to know:
 
 - Run from the project folder. The home folder and anything above it are refused.
-- The copy lives in `~/berth-remote/<name>-<id>/`: `src` mirrors your folder, `dd` is its DerivedData (`{dd}` in the command).
+- The copy lives in `~/berth-remote/<name>-<id>/`: `src` mirrors your folder, `dd` is its DerivedData (`{dd}` in the command). `<id>` differs by computer, project and folder, so two of them never share a copy. If the connection drops, the job goes on over there, and the next one from the same folder waits for it before copying.
 - **Not copied**: `.git`, `.build`, `DerivedData`, `xcuserdata`, `.env*`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, and whatever you list in `.berthignore`. Everything else goes, so list any other secret there, and only send a project to a machine that may hold it.
 - Code signing, provisioning and dependencies are whatever that machine has.
 - Ctrl+C here stops the job there. The other machine needs free disk space (`remote_min_disk_gb`, 10 by default).
@@ -291,7 +291,8 @@ guard=build
 | `forbidden=1` | always refused |
 | `jobs` | option appended, with `{jobs}` |
 | `jobs_present` | if the command already has one of these, nothing is appended |
-| `env` | `NAME=value`, with `{jobs}`; may repeat |
+| `env` | `NAME=value`, with `{jobs}`, appended to what the variable already has; may repeat |
+| `env_default` | like `env`, but only if the variable is not set: for numbers |
 | `exclusive` | one at a time under that name |
 | `detect_word`, `detect_files` | the rule also applies to a script of yours |
 | `guard` | arguments the Claude Code hook refuses outside the queue (`*` for any) |

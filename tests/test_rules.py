@@ -82,6 +82,9 @@ class WebAndBackend(Sandbox):
         self.assertIn('--workers=5', self.call('playwright', 'test', lane='run'))
         self.assertIn('-maxcpucount:5', self.call('dotnet', 'build'))
 
+    def test_a_number_you_set_is_left_alone(self):
+        self.assertIn('CARGO=4 ', self.call('cargo', 'build', CARGO_BUILD_JOBS='4'))
+
     def test_your_own_option_stays(self):
         self.assertNotIn('--maxWorkers=5', self.call('jest', '--maxWorkers=1', lane='run'))
         self.assertNotIn('-maxcpucount', self.call('dotnet', 'build', '-m:2'))

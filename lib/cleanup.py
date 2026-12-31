@@ -39,13 +39,16 @@ def expand(path):
 
 def safe(folder):
     """Rules are written by hand: never the home folder or above it, the first level of the disk,
-    a path with a variable that is not set, or berth's own folders."""
+    a path with a variable that is not set, or berth's own folders, what is in them or what holds them."""
     if not os.path.isabs(folder) or '$' in folder or folder.count(os.sep) < 2:
         return False
     real, home = os.path.realpath(folder), os.path.realpath(HOME)
     if (home + os.sep).startswith(real.rstrip(os.sep) + os.sep):
         return False
-    return not any((real + os.sep).startswith(os.path.realpath(x) + os.sep) for x in (STATE, common.CONF))
+    for own in (os.path.realpath(x) for x in (*common.state_dirs(), common.CONF, common.ROOT_CONF)):
+        if (real + os.sep).startswith(own + os.sep) or (own + os.sep).startswith(real + os.sep):
+            return False
+    return True
 
 
 def search(top, name, beside, depth=5):
@@ -86,21 +89,27 @@ def process_list():
 
 
 def grab(lock):
-    """The queue lock, or None if someone holds it. Whoever gets it must close it."""
-    try:
-        f = open(os.path.join(STATE, lock + '.lock'), 'a')
-    except OSError:
-        return None
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return f
-    except OSError:
+    """The queue lock in every project, or None if someone holds it. Whoever gets it must close them."""
+    held = []
+    for state in common.state_dirs():
+        if not os.path.isdir(state):
+            continue
+        try:
+            held.append(open(os.path.join(state, lock + '.lock'), 'a'))
+            fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            close(held)
+            return None
+    return held
+
+
+def close(held):
+    for f in held:
         f.close()
-        return None
 
 
 def folder_lock(folder):
-    total = subprocess.run(['cksum'], input=folder, capture_output=True, text=True).stdout.split()[0]
+    total = subprocess.run(['cksum'], input=os.path.realpath(folder), capture_output=True, text=True).stdout.split()[0]
     return 'dir-' + total
 
 
@@ -159,7 +168,7 @@ def clean(delete, report=print):
         if not os.path.isdir(folder) or os.path.islink(folder):
             continue
         guard = grab(lock) if lock else None
-        if lock and not guard:
+        if lock and guard is None:
             continue  # the queue is using it
         try:
             # a locked, shut down simulator is already protected; everything else must be idle
@@ -170,12 +179,14 @@ def clean(delete, report=print):
                 continue
             if delete:
                 shutil.rmtree(folder, ignore_errors=True)
-                report(f'cleanup: deleted {gb:.1f} GB · {group} · {folder.replace(HOME, "~")}')
+                left = size_gb(folder) if os.path.exists(folder) else 0.0
+                done = 'deleted' if not os.path.exists(folder) else 'could not delete all of it, freed'
+                gb = max(gb - left, 0.0)
+                report(f'cleanup: {done} {gb:.1f} GB · {group} · {folder.replace(HOME, "~")}')
             total += gb
             rows.append((group, gb, folder.replace(HOME, '~')))
         finally:
-            if guard:
-                guard.close()
+            close(guard or [])
     return total, rows
 
 

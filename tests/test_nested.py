@@ -71,6 +71,16 @@ class Projects(Sandbox):
         self.assertEqual(a.wait(timeout=20), 0)
 
 
+class Folders(Sandbox):
+    def test_a_folder_written_two_ways_is_one_lock(self):
+        self.put('conf/config', 'lock_options=--out\n')
+        here = self.folder('here')
+        self.launch('a', 'build', '--', *self.job('a', '--out', 'dd'), cwd=here), self.wait_start('a')
+        self.launch('b', 'build', '--', *self.job('b', '--out', f'{here}/dd/'), BERTH_BUILD_SLOTS='2'), self.wait_queued('b')
+        self.still_waiting('b')
+        self.open_gate('a'), self.wait_start('b')
+
+
 class State(Sandbox):
     def test_it_is_in_the_home_of_the_user_not_in_tmp(self):
         with open(f'{ROOT}/lib/berth-core.sh') as f:

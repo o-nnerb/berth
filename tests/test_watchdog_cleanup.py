@@ -126,6 +126,14 @@ class Cleanup(InProcess):
         self.put('conf/cleanup/tool-caches.conf', 'label=nothing\n')
         self.assertNotIn('tuist', self.clean(False))
 
+    def test_never_what_holds_the_folders_of_berth(self):
+        os.makedirs(f'{self.env["HOME"]}/.config/berth')
+        out = self.python("""
+            import cleanup
+            print(cleanup.safe(os.path.join(cleanup.HOME, '.config')), cleanup.safe(os.path.join(cleanup.HOME, '.cache', 'x')))
+        """.replace('import cleanup', 'import os, cleanup'), BERTH_CONFIG=f'{self.env["HOME"]}/.config/berth')
+        self.assertEqual(out.split(), ['False', 'True'])
+
     def test_never_the_home_folder_or_above(self):
         self.put('conf/cleanup/bad.conf', 'path=~\npath=/\npath=/tmp\npath=$NOT_SET/x\npath=relative\n'
                  f'path={self.tmp}\npath={self.tmp}/state\n')
