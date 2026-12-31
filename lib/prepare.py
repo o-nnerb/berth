@@ -21,6 +21,7 @@ def config_template():
 # run_slots={v('BERTH_RUN_SLOTS', '1')}
 # jobs={v('BERTH_JOBS', '4')}
 # timeout_min=60
+# kill_after_s=10
 # disk_risk_gb=20
 # port=8770
 # notify=1

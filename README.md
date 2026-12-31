@@ -106,6 +106,10 @@ berth run --resource port -- sh -c 'PORT={id} npm run e2e'
 
 Variables: `BERTH_OWNER` (who is asking), `BERTH_URGENT=1` (jumps ahead of those waiting, without stopping running jobs), `BERTH_TICKET` (redoes a cancelled request without losing its place). The command receives `BERTH_JOBS`, `BERTH_UDID` and `BERTH_ID`.
 
+A `run` by the owner of a reservation uses it, and only for the resource it holds: asking for another class is refused until the reservation is released. While such a job runs, the reservation does not expire or go to someone else, even if released.
+
+Cancelling berth (Ctrl+C, `TERM`) or reaching `timeout_min` sends `TERM` to the job and, after `kill_after_s` seconds (10), `KILL`. The slot and the device are released only once the job is gone.
+
 A command without `{udid}`/`{id}` is only served on the first resource of the class, because there may be a fixed id inside it.
 
 ## Claude Code
