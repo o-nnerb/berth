@@ -8,6 +8,13 @@
 SSH_OPTIONS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30)
 MACHINES=$CONF/remotes
 
+lock_machines() { # held until this command ends; the same lock the Python writers take
+  local root=${BERTH_ROOT_CONFIG:-$CONF}
+  mkdir -p "$root" "$CONF" || die "cannot write to $CONF"
+  exec 6>>"$root/.lock"
+  flock_fd 6 2
+}
+
 addresses_of() { sed -n "s/^$1=//p" "$MACHINES" 2>/dev/null | tail -1; }
 check_name() { case "$1" in ''|*[!A-Za-z0-9_-]*) die "invalid machine name '$1' (letters, numbers, - and _)" ;; esac; }
 check_address() { case "$1" in ''|-*|*[!A-Za-z0-9._@:-]*) die "invalid address '$1' (use user@host)" ;; esac; }
@@ -112,11 +119,12 @@ remote_command() {
       name=${1:?name the machine}; shift; check_name "$name"
       [ $# -gt 0 ] || die "give at least one address: berth remote add $name user@host"
       for a in "$@"; do check_address "$a"; done
-      mkdir -p "$CONF"
+      lock_machines
       { grep -v "^$name=" "$MACHINES" 2>/dev/null; echo "$name=$*"; } > "$MACHINES.tmp" && mv "$MACHINES.tmp" "$MACHINES"
       echo "$name: $*" ;;
     rm)
       name=${1:?name the machine}; check_name "$name"
+      lock_machines
       [ -n "$(addresses_of "$name")" ] || die "unknown machine '$name'"
       { grep -v "^$name=" "$MACHINES"; } > "$MACHINES.tmp"; mv "$MACHINES.tmp" "$MACHINES"
       echo "removed $name" ;;

@@ -61,7 +61,10 @@ default_state() {
 select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
   local current=${BERTH_INSTANCE:-} root state
   PROJECT=${1:-${BERTH_PROJECT:-default}}
-  case "$PROJECT" in ''|[!A-Za-z]*|*[!A-Za-z0-9_-]*) die "invalid project name '$PROJECT'" ;; esac
+  case "$PROJECT" in ''|[!A-Za-z]*|*[!A-Za-z0-9_-]*)
+    [ "$3" = hook ] || die "invalid project name '$PROJECT'"
+    PROJECT=default ;;
+  esac
   root=${BERTH_ROOT_CONFIG:-${BERTH_CONFIG:-$HOME/.config/berth}}
   state=${BERTH_ROOT_STATE:-${BERTH_STATE:-$(default_state)}}
   # coming from a job of another project: what that one exported does not apply here
@@ -119,6 +122,7 @@ load() {
   number jobs "$(cfg BERTH_JOBS jobs "$j")" 1 "$j"; JOBS=$NUM
   number timeout_min "$(cfg BERTH_TIMEOUT_MIN timeout_min 60)" 1 60; TIMEOUT_MIN=$NUM
   number kill_after_s "$(cfg BERTH_KILL_AFTER_S kill_after_s 10)" 1 10; KILL_AFTER=$NUM
+  number command_timeout_s "$(cfg BERTH_COMMAND_TIMEOUT_S command_timeout_s 300)" 1 300; COMMAND_TIMEOUT=$NUM
   number disk_risk_gb "$(cfg BERTH_DISK_RISK_GB disk_risk_gb 20)" 0 20; DISK_RISK=$NUM
   LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options "") # empty: what the rules say
   WAIT_FOR_IDE=$(cfg BERTH_WAIT_FOR_IDE wait_for_ide "$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)") # xcode: the old name
@@ -189,12 +193,39 @@ kind_of() { # <id>: the definition whose match pattern fits the id
   done <<<"$(definitions devices disabled_devices BERTH_DISABLED_DEVICES)"
   return 1
 }
+# A command of yours or of a device kind that never returns would hold the slot for good. After the limit it
+# and what it started are killed. It stays in this process group, so Ctrl+C reaches it; what it leaves
+# running when it returns (a server) is not touched. QUIET=1 drops its output, not the warning.
+limited() { # <name for the warning> <command...>
+  perl -e '
+    my ($limit, $what) = splice @ARGV, 0, 2;
+    my $child = fork() // die "berth: fork: $!\n";
+    if (!$child) {
+      if ($ENV{QUIET}) { open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null" }
+      exec @ARGV or exit 127;
+    }
+    my $late;
+    local $SIG{ALRM} = sub {
+      $late = 1;
+      print STDERR "berth: $what did not return in $limit s and was stopped\n";
+      my %under;
+      for (`ps -A -o pid= -o ppid=`) { push @{ $under{$2} }, $1 if /(\d+)\s+(\d+)/ }
+      my @all = ($child);
+      for (my $i = 0; $i < @all; $i++) { push @all, @{ $under{ $all[$i] } || [] } }
+      kill "KILL", @all;
+    };
+    alarm $limit;
+    1 while waitpid($child, 0) == -1 && $!{EINTR};
+    exit($late ? 124 : $? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$COMMAND_TIMEOUT" "$@"
+}
+
 device_command() { # <id> <field>: run that command of its kind; $id, $port and $name are set
   local f cmd key
   f=$(kind_of "$1") || return 0
   cmd=$(field "$f" "$2"); [ -n "$cmd" ] || return 0
   key=$(field "$f" name_key)
-  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") /bin/sh -c "$(field "$f" prelude)
+  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") limited "'$2' of $1" /bin/sh -c "$(field "$f" prelude)
 $cmd" </dev/null
 }
 
@@ -207,14 +238,14 @@ disposable() { # only a configured resource whose kind can be erased: before and
 }
 wipe() { # only while holding the device lock
   disposable "$1" || return 0
-  device_command "$1" erase >/dev/null 2>&1 || warn "could not erase $1"
+  QUIET=1 device_command "$1" erase || warn "could not erase $1"
 }
 
 resource_command() { # <before|after> <id>: your own command, from the resources file, with {id}
   local c cmd
   c=$(class_of "$2"); [ -n "$c" ] || return 0
   cmd=$(value_of "$1.$c"); [ -n "$cmd" ] || return 0
-  /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || warn "command '$1.$c' failed for $2"
+  limited "'$1.$c'" /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || warn "command '$1.$c' failed for $2"
 }
 
 tidy() { # a shared resource goes back to its defaults; shut down if nobody is waiting
@@ -222,8 +253,8 @@ tidy() { # a shared resource goes back to its defaults; shut down if nobody is w
   [ -n "$c" ] || return 0
   resource_command after "$1"
   disposable "$1" && { wipe "$1"; return 0; }
-  device_command "$1" reset >/dev/null 2>&1
-  waiting "q-$c" || waiting "dev-$1" || device_command "$1" shutdown >/dev/null 2>&1
+  QUIET=1 device_command "$1" reset
+  waiting "q-$c" || waiting "dev-$1" || QUIET=1 device_command "$1" shutdown
   return 0
 }
 

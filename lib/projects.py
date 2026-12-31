@@ -101,7 +101,8 @@ def main():
         return list_projects()
     if not o.name:
         fail(f'give the name: berth project {o.action} <name>')
-    add(o.name, o.jobs_use) if o.action == 'add' else remove(o.name)
+    with configfiles.locked():
+        add(o.name, o.jobs_use) if o.action == 'add' else remove(o.name)
 
 
 if __name__ == '__main__':
