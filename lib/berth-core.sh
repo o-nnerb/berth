@@ -46,6 +46,16 @@ END
 
 # ---------------------------------------------------------------- projects
 
+# Not in /tmp: what the system cleans there may be a lock in use, and two jobs would then hold it.
+# The home comes from the user database, so that a job with another HOME still finds the same queue.
+default_state() {
+  local u home=""
+  u=$(id -un 2>/dev/null)
+  case "$u" in ''|*[!A-Za-z0-9._-]*) ;; *) eval "home=~$u" ;; esac
+  case "$home" in /|/nonexistent|/var/empty|'~'*) home="" ;; esac
+  echo "${home:-$HOME}/.local/state/berth"
+}
+
 # A project is a queue of its own: configuration in <root>/projects/<name>, state in <root state>-<name>.
 # "default" is the root itself. BERTH_INSTANCE is the project whose variables are in the environment.
 select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
@@ -53,7 +63,7 @@ select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
   PROJECT=${1:-${BERTH_PROJECT:-default}}
   case "$PROJECT" in ''|[!A-Za-z]*|*[!A-Za-z0-9_-]*) die "invalid project name '$PROJECT'" ;; esac
   root=${BERTH_ROOT_CONFIG:-${BERTH_CONFIG:-$HOME/.config/berth}}
-  state=${BERTH_ROOT_STATE:-${BERTH_STATE:-/tmp/berth-$(id -u)}}
+  state=${BERTH_ROOT_STATE:-${BERTH_STATE:-$(default_state)}}
   # coming from a job of another project: what that one exported does not apply here
   if [ -n "$current" ] && [ "$current" != "$PROJECT" ]; then
     # only for what takes a slot: status, or the Claude Code hook, must never be refused
@@ -113,13 +123,13 @@ load() {
   LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options "") # empty: what the rules say
   WAIT_FOR_IDE=$(cfg BERTH_WAIT_FOR_IDE wait_for_ide "$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)") # xcode: the old name
   POLL=${BERTH_POLL:-2}
-  STATE=${BERTH_STATE:-/tmp/berth-$(id -u)}
+  STATE=${BERTH_STATE:-$(default_state)}
   export BERTH_STATE=$STATE BERTH_RESOURCES=$RESOURCES BERTH_CONFIG=$CONF BERTH_JOBS=$JOBS
   # the disk limit is not exported: the watchdog re-reads it from the file while it is up
   export BERTH_BUILD_SLOTS=$BUILD_SLOTS BERTH_RUN_SLOTS=$RUN_SLOTS
 }
 
-prepare_state() { # the folder lives in /tmp: it must belong to this user and not be a link
+prepare_state() { # the folder must belong to this user and not be a link
   [ -e "$STATE" ] || mkdir -p -m 700 "$STATE" 2>/dev/null
   [ -d "$STATE" ] && [ ! -L "$STATE" ] && [ -O "$STATE" ] || die "unsafe state at $STATE: it must be a folder you own (not a link)"
 }
@@ -261,11 +271,65 @@ try_lock() { # <descriptor> <locks...>: take the first free one and leave it in 
   done
   return 1
 }
+# A job that calls berth again. BERTH_HOLDS has one "pid path" line for each lock held above it: what is
+# there is used again, and what is not is never waited for when waiting could close a circle.
+above() { # <lock>: a job above this one holds it
+  local pid path
+  while read -r pid path; do
+    [ "$path" = "$STATE/$1" ] && grep -q " pid=$pid " "$path.owner" 2>/dev/null && busy "$1" && return 0
+  done <<<"${BERTH_HOLDS:-}"
+  return 1
+}
+locks_above() { # <name pattern>: the locks of this queue held above that match it
+  local pid path
+  while read -r pid path; do
+    case "$path" in "$STATE/"$1) above "${path##*/}" && echo "${path##*/}" ;; esac
+  done <<<"${BERTH_HOLDS:-}"
+}
+must_not_wait() { # <queue>: whoever holds it may be waiting for what is held above this request
+  [ -n "$(locks_above "$LANE")$(locks_above "$LANE.*")" ] && return 0
+  case "$1" in dir-*|tool-*) [ -n "$(locks_above '*')" ] ;; *) return 1 ;; esac
+}
+# Between projects: <root state>/waits/wait.<pid> says what a job asks for and which projects it holds.
+circle() { # does the project asked for wait, directly or not, for one that this request holds?
+  local reach=" $PROJECT " more=1 f target holding p
+  while [ -n "$more" ]; do
+    more=""
+    for f in "$BERTH_ROOT_STATE"/waits/wait.*; do
+      alive "$f" && read -r target holding <"$f" || continue
+      case "$reach" in *" $target "*) continue ;; esac
+      for p in $holding; do
+        case "$reach" in *" $p "*) reach="$reach$target "; more=1; break ;; esac
+      done
+    done
+  done
+  for p in ${BERTH_CHAIN:-}; do
+    [ "$p" = "$PROJECT" ] || case "$reach" in *" $p "*) return 0 ;; esac
+  done
+  return 1
+}
+waiting_from() { # <queue>: called while waiting; refuses a wait that would never end
+  local p others=""
+  must_not_wait "$1" && die "'$1' is taken, and waiting for it from inside a job could deadlock"
+  for p in ${BERTH_CHAIN:-}; do [ "$p" = "$PROJECT" ] || others="$others $p"; done
+  [ -n "$others" ] || return 0
+  mkdir -p -m 700 "$BERTH_ROOT_STATE/waits" || die "cannot write to $BERTH_ROOT_STATE"
+  echo "$PROJECT$others" > "$BERTH_ROOT_STATE/waits/wait.$$"
+  if circle; then
+    rm -f "$BERTH_ROOT_STATE/waits/wait.$$"
+    die "'$PROJECT' is waiting for a project this job holds: waiting for it could deadlock"
+  fi
+}
+
 now() { echo "${BERTH_URGENT:+0}$(perl -MTime::HiRes=time -e 'printf "%017.6f", time')"; }
 arrival="" # time of the request: it counts for all its locks, so waiting for one does not lose the place in others
 # take <descriptor> <queue> <locks that serve...>: wait for the turn
 take() {
-  local fd=$1 q=$2 when ticket told=""; shift 2
+  local fd=$1 q=$2 when ticket told="" l; shift 2
+  # a reservation outlives the job that asks for it, so it cannot use what the job holds
+  if [ -z "${OUTLIVES:-}" ]; then
+    for l in "$@"; do above "$l" && { TAKEN=$l; return 0; }; done
+  fi
   # the leading zero sorts an urgent ticket ahead without changing the time the dashboard reads
   when=${BERTH_TICKET:-${arrival:-$(now)}}
   ticket="$STATE/$q.ticket.$when.$$"
@@ -277,15 +341,17 @@ take() {
     # someone who only takes the first one does not hold the other resources back from those behind
     elif [ $# -gt 1 ] && first_in_line "$q" "$ticket" flex; then try_lock "$fd" "${@:2}" && break
     fi
+    waiting_from "$q"
     [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
     sleep "$POLL"
   done
   : > "$ticket"
-  rm -f "$STATE/$q.only.$$"
+  rm -f "$STATE/$q.only.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
   echo "$OWNER pid=$$ since=$(date '+%T')" > "$STATE/$TAKEN.owner"
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
 release() {
+  above "$2" && return 0 # used, not taken: it stays with the job above
   rm -f "$STATE/$2.owner"
   flock_fd "$1" 8
 }
@@ -416,6 +482,7 @@ wait_group() { # <process group>: it was told to stop; after KILL_AFTER seconds 
 
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
+  LANE=$lane
   local device="" class="" locks="" reserved="" folder_locks="" prog rule allowed reason pattern x previous t fd
   if [ "${1:-}" = --sim ]; then
     class=$2; shift 2
@@ -426,7 +493,7 @@ run_job() { # <build|run> [--sim x] -- command
   case "${BERTH_TICKET:-}" in *[!0-9.]*) die "BERTH_TICKET is the time of the previous ticket, digits and dot only" ;; esac
   if [ "$lane" = build ]; then
     [ -z "$class" ] || die "a build takes no resource (simulator): compile for a generic destination"
-    [ "${BERTH_NO_BUILD:-}" != 1 ] && [ ! -e "$STATE/active.$OWNER.run" ] || die "whoever holds a run slot or a resource cannot ask for a build (both would deadlock): release first"
+    [ "${BERTH_NO_BUILD:-}" != 1 ] && ! reservation_alive "$STATE/active.$OWNER.run" || die "whoever holds a run slot or a resource cannot ask for a build (both would deadlock): release first"
   fi
 
   prog=${1##*/}
@@ -514,10 +581,16 @@ END
     else
       # without {udid} in the command there may be a fixed id inside it: stick to the first resource
       case "$*" in *'{udid}'*|*'{id}'*) ;; *) locks=${locks%%$'\n'*} ;; esac
+      local mine="" l
+      for l in $locks; do above "$l" && mine=$l; done
+      l=$(locks_above 'dev-*' | head -1)
+      [ -n "$mine" ] || [ -z "$l" ] || die "this job runs inside one that holds ${l#dev-}, which is not '$class': a second device could deadlock"
       take 8 "$(queue_for "$class")" $locks
       device=${TAKEN#dev-}
-      wipe "$device"
-      resource_command before "$device"
+      if [ -z "$mine" ]; then
+        wipe "$device"
+        resource_command before "$device"
+      fi
     fi
     local args=()
     for x in "$@"; do x=${x//\{udid\}/$device}; args+=("${x//\{id\}/$device}"); done
@@ -546,8 +619,20 @@ END
   trap 'cancelled=130; [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null' INT
   trap 'cancelled=143; [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null' TERM
   trap 'cancelled=129; [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null' HUP
+  # what the job holds, for the berth commands it may run
+  local holds=${BERTH_HOLDS:-} l g
+  if [ -n "$reserved" ]; then
+    g=$(cat "$mark.guard" 2>/dev/null)
+    for l in "$STATE"/*.owner; do
+      [ -z "$g" ] || ! grep -q " pid=$g " "$l" 2>/dev/null || holds="$holds"$'\n'"$g ${l%.owner}"
+    done
+  else
+    for l in $slot ${device:+dev-$device} $folder_locks; do
+      above "$l" || holds="$holds"$'\n'"$$ $STATE/$l"
+    done
+  fi
   set -m
-  BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" 5>&- &
+  BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" 5>&- &
   job=$!
   ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job; wait_group $job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
   timer=$!
@@ -564,7 +649,7 @@ END
   kill -- -$timer 2>/dev/null
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$(($(date +%s) - start))" "$rc" "$what" >> "$STATE/history.tsv"
   if [ -z "$reserved" ]; then
-    [ -n "$device" ] && tidy "$device"
+    [ -z "$device" ] || above "dev-$device" || tidy "$device"
     release 9 "$slot"
     fd=5
     for t in $folder_locks; do release $fd "$t"; fd=$((fd - 1)); done
@@ -604,6 +689,7 @@ being_used() { # <held id>: is a job of this owner running on it?
 _hold() { # <lane> <watched pid|0> <minutes> [resource]
   local lane=$1 watched=$2 minutes=$3 target=${4:-} device="" locks slot
   active="$STATE/active.$OWNER.$lane"
+  LANE=$lane OUTLIVES=1
   if [ -n "$target" ]; then
     locks=$(locks_for "$target")
     take 8 "$(queue_for "$target")" $locks
