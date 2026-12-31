@@ -27,6 +27,8 @@ def config_template():
 # wait_for_xcode=1
 # lock_options=-derivedDataPath
 # disabled_rules=
+# disabled_devices=
+# disabled_cleanup=
 # remote_min_disk_gb=10
 # cleanup=0
 # cleanup_root=
@@ -48,7 +50,9 @@ def main():
     wanted = int(common.number('BERTH_RUN_SLOTS', 'run_slots', 1))
 
     data = devices.simctl()
-    if data is None:
+    if data is None and not common.MAC and not shutil.which('xcrun'):
+        pass  # no iOS simulators outside macOS: nothing to warn about
+    elif data is None:
         warnings.append('simctl did not answer: no iOS simulators (is Xcode installed?)')
     else:
         existing = {d['udid'] for g in data['devices'].values() for d in g}

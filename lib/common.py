@@ -1,6 +1,7 @@
 """What the Python parts share: paths, configuration, resources and rule files."""
-import glob, os, re
+import fnmatch, glob, os, re, subprocess, sys, time
 
+MAC = sys.platform == 'darwin'
 HOME = os.path.expanduser('~')
 LIB = os.path.dirname(os.path.abspath(__file__))
 CONF = os.environ.get('BERTH_CONFIG') or os.path.join(HOME, '.config', 'berth')
@@ -61,17 +62,71 @@ def enabled():
     return {c: [i for i in ids if i not in off] for c, ids in resources().items()}
 
 
-def rules():
-    """(name, file in force, is the user's own), sorted by name."""
+def definitions(kind):
+    """(name, file in force, is the user's own) of share/<kind>/ and yours, sorted by name."""
     found = {}
-    for folder, own in ((os.path.join(LIB, '..', 'share', 'rules'), False), (os.path.join(CONF, 'rules'), True)):
+    for folder, own in ((os.path.join(LIB, '..', 'share', kind), False), (os.path.join(CONF, kind), True)):
         for f in glob.glob(os.path.join(folder, '*.conf')):
             found[os.path.basename(f)[:-5]] = (os.path.normpath(f), own)
     return [(name, path, own) for name, (path, own) in sorted(found.items())]
 
 
+def rules():
+    return definitions('rules')
+
+
+def enabled_definitions(kind):
+    """The settings of the ones that are on, yours first."""
+    off = config('BERTH_DISABLED_' + kind.upper(), 'disabled_' + kind, '').split()
+    found = sorted(definitions(kind), key=lambda d: not d[2])
+    return [dict(pairs(path), file=path, key=name) for name, path, _ in found if name not in off]
+
+
+def kind_of(ident):
+    """The device kind whose match pattern fits the id, or None."""
+    for kind in enabled_definitions('devices'):
+        if any(fnmatch.fnmatchcase(ident, p) for p in kind.get('match', '').split()):
+            return kind
+
+
+def device_command(kind, field, **env):
+    """Output lines of one of the kind's commands; empty if it has none or fails."""
+    command = kind.get(field)
+    if not command:
+        return []
+    r = subprocess.run(['/bin/sh', '-c', kind.get('prelude', '') + '\n' + command], env={**os.environ, **env},
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return r.stdout.splitlines() if r.returncode == 0 else []
+
+
 def disabled_rules():
     return config('BERTH_DISABLED_RULES', 'disabled_rules', '').split()
+
+
+cpu_samples = {}  # pid -> (when, start time, CPU ticks)
+
+
+def measure_cpu(procs):
+    """On Linux, ps gives the average since each process started, which never drops to zero when a job
+    stalls. Replace it with the use since the last call, read from /proc (first call: ps's figure)."""
+    if MAC:
+        return
+    now, hz, seen = time.monotonic(), os.sysconf('SC_CLK_TCK'), {}
+    for pid, p in procs.items():
+        try:
+            with open(f'/proc/{pid}/stat') as f:
+                fields = f.read().rsplit(')', 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        # own time plus that of finished children, or compilers that live a second would not show
+        ticks, start = sum(int(x) for x in fields[11:15]), fields[19]
+        seen[pid] = (now, start, ticks)
+        before = cpu_samples.get(pid)
+        if before and before[1] == start and now > before[0]:
+            use = 100 * (ticks - before[2]) / hz / (now - before[0])
+            p['cpu'] = round(min(use, 100 * (os.cpu_count() or 1)), 1)
+    cpu_samples.clear()
+    cpu_samples.update(seen)
 
 
 def disk_free_gb():

@@ -43,6 +43,22 @@ class Reservation(Sandbox):
         self.berth('release', 's1')
         self.wait_for(lambda: '-s emulator-5554 emu kill' in self.get('fakes/adb.log'), 'the emulator to shut down')
 
+    def test_a_new_kind_of_device_is_only_a_file(self):
+        self.put('conf/devices/headset.conf', 'title=Headsets\nmatch=hmd-*\nprelude=log="$DIARY"\n'
+                 'shutdown=echo "off $id $port $name" >> "$log"\nname_key=model\n'
+                 'start_hint=echo "boot $name on $port"\n')
+        self.put('conf/resources', 'xr=hmd-7000\nmodel.hmd-7000=Glass\n')
+        self.assertIn('boot Glass on 7000', self.berth('reserve', 'xr', 's1'))
+        self.berth('release', 's1')
+        self.wait_for(lambda: 'off hmd-7000 7000 Glass' in self.get('diary'), 'the headset to shut down')
+
+    def test_your_file_replaces_the_sdk_commands(self):
+        self.put('conf/devices/android.conf', 'match=emulator-*\nshutdown=echo "mine $id" >> "$DIARY"\n')
+        self.put('conf/resources', 'android=emulator-5554\n')
+        self.berth('run', '--sim', 'android', '--', 'true')
+        self.assertIn('mine emulator-5554', self.get('diary'))
+        self.assertEqual(self.get('fakes/adb.log'), '')
+
     def test_commands_before_and_after_use(self):
         self.put('conf/resources', 'database=test_1\nbefore.database=echo before {id} >> "$DIARY"\nafter.database=echo after {id} >> "$DIARY"\n')
         self.berth('run', '--resource', 'database', '--', 'bash', '-c', 'echo middle >> "$DIARY"')

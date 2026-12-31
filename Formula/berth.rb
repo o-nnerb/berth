@@ -1,16 +1,18 @@
 class Berth < Formula
-  desc "Local queue for builds, tests and shared resources across parallel sessions on one Mac"
+  desc "Local queue for builds, tests and shared resources across parallel sessions on one machine"
   homepage "https://github.com/o-nnerb/berth"
   # The code comes from the tap itself: tapping already brings what will be installed.
   url "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
   version "1.0.1"
 
-  depends_on xcode: ["26.0", :build]
-  depends_on :macos
-
   on_macos do
+    depends_on xcode: ["26.0", :build]
     depends_on macos: :tahoe
   end
+
+  # macOS has both already; on Linux brew provides them
+  uses_from_macos "perl"
+  uses_from_macos "python"
 
   def install
     libexec.install "bin", "lib", "share"
@@ -19,7 +21,7 @@ class Berth < Formula
 
   def caveats
     <<~TEXT
-      Prepare the simulators and the configuration (nothing is deleted):
+      Prepare the devices and the configuration (nothing is deleted):
         berth setup --dry-run     # shows what it would do
         berth setup --create      # creates simulators just for the queue
 

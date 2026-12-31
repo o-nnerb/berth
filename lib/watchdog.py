@@ -7,7 +7,7 @@ With cleanup=1 in the configuration it calls cleanup.py when the disk reaches th
   watchdog.py          stays in the background while there is activity (one per state folder)
   watchdog.py --once   check now and print
 """
-import fcntl, json, os, re, subprocess, sys, time
+import fcntl, json, os, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -47,7 +47,7 @@ def seconds(etime):
 
 def processes():
     # only this user's own: each user has a queue of their own
-    out = subprocess.run(['ps', '-xo', 'pid=,ppid=,stat=,%cpu=,etime=,command='], capture_output=True, text=True).stdout
+    out = subprocess.run(['ps', '-ww', '-xo', 'pid=,ppid=,stat=,%cpu=,etime=,command='], capture_output=True, text=True).stdout
     procs, children = {}, {}
     for line in out.splitlines():
         c = line.split(None, 5)
@@ -56,6 +56,7 @@ def processes():
         pid, ppid = int(c[0]), int(c[1])
         procs[pid] = {'ppid': ppid, 'stat': c[2], 'cpu': float(c[3].replace(',', '.')), 'age': seconds(c[4]), 'cmd': c[5]}
         children.setdefault(ppid, []).append(pid)
+    common.measure_cpu(procs)
     return procs, children
 
 
@@ -81,18 +82,25 @@ def is_berth(pid, procs):
 
 
 def device_cpu(ids, procs, children):
-    """CPU of tests and apps inside the job's simulators: they do not descend from the queue."""
+    """CPU of what runs inside the job's devices (it does not descend from the queue), as each kind says."""
     total = 0.0
-    for p, d in procs.items():
-        for i in ids:
-            if i.startswith('emulator-'):
-                if name_of(d['cmd']).startswith('qemu') and f'-port {i[9:]}' in d['cmd']:
-                    total += d['cpu']
-            elif name_of(d['cmd']) == 'launchd_sim' and i in d['cmd']:
-                for child in tree(p, children):
-                    cmd = procs[child]['cmd'] if child in procs else ''
-                    if 'xctest' in cmd or '/Containers/Bundle/Application/' in cmd:
-                        total += procs[child]['cpu']
+    for i in ids:
+        kind = common.kind_of(i)
+        if not kind or not kind.get('process'):
+            continue
+        try:
+            own = re.compile(kind['process'].replace('{id}', re.escape(i)).replace('{port}', re.escape(i.rsplit('-', 1)[-1])))
+            inside = re.compile(kind.get('process_child', ''))
+        except re.error as e:
+            log(f"bad process pattern in {kind['file']}: {e}")
+            continue
+        for p, d in procs.items():
+            if not own.search(d['cmd']):
+                continue
+            if not kind.get('process_child'):
+                total += d['cpu']
+                continue
+            total += sum(procs[c]['cpu'] for c in tree(p, children) if c in procs and inside.search(procs[c]['cmd']))
     return total
 
 
@@ -104,6 +112,21 @@ def locked(path):
         return False
     except OSError:
         return True
+
+
+def holders(path):
+    """The processes that have the file open: /proc on Linux, lsof on macOS."""
+    if not os.path.isdir('/proc/self/fd'):
+        return [int(p) for p in subprocess.run(['lsof', '-t', path], capture_output=True, text=True).stdout.split()]
+    real, found = os.path.realpath(path), []
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        folder = f'/proc/{pid}/fd'
+        try:
+            if any(os.readlink(f'{folder}/{n}') == real for n in os.listdir(folder)):
+                found.append(int(pid))
+        except OSError:  # gone, or someone else's
+            continue
+    return found
 
 
 def queue_of(lock):
@@ -187,15 +210,14 @@ def check():
 
         # 3. slot held with no live queue process behind it
         if persists('stuck:' + t, held and not is_berth(pid, procs)):
-            pids = subprocess.run(['lsof', '-t', path], capture_output=True, text=True).stdout.split()
-            holders = [i for p in pids if int(p) != os.getpid() for i in tree(int(p), children) if i in procs]
-            if any(is_tool(procs[i]['cmd']) for i in holders):
+            behind = [i for p in holders(path) if p != os.getpid() for i in tree(p, children) if i in procs]
+            if any(is_tool(procs[i]['cmd']) for i in behind):
                 alert('orphan:' + t, f'{label(t)}: a job without its queue is still running (from {who or "?"}); the slot frees when it ends')
             else:
                 # the new file starts unlocked; whoever held it keeps the old one, to no effect
                 remove(path)
                 remove(note)
-                left = ', '.join(sorted({name_of(procs[i]['cmd']) for i in holders})) or 'nobody identified'
+                left = ', '.join(sorted({name_of(procs[i]['cmd']) for i in behind})) or 'nobody identified'
                 fixes.append(f'freed {label(t)}, held by leftovers ({left})')
                 alert('freed:' + t, f'Freed slot {label(t)}, which was held by leftovers ({left})')
 
@@ -276,6 +298,17 @@ def call_cleanup():
     return True
 
 
+def show_notification(text):
+    if common.MAC:
+        command = ['osascript', '-e', 'on run argv', '-e',
+                   'display notification (item 1 of argv) with title "Berth"', '-e', 'end run', text]
+    elif shutil.which('notify-send'):
+        command = ['notify-send', '--', 'Berth', text]
+    else:
+        return  # a server without a desktop: the alert stays in status, the dashboard and the log
+    subprocess.run(command, capture_output=True)
+
+
 def publish(alerts, fixes):
     now = time.time()
     notify = common.config('BERTH_NOTIFY', 'notify', '1') == '1'
@@ -284,9 +317,7 @@ def publish(alerts, fixes):
             notified[a['key']] = now
             log('alert: ' + a['text'])
             if notify and a['notify']:
-                subprocess.run(['osascript', '-e', 'on run argv', '-e',
-                                'display notification (item 1 of argv) with title "Berth"', '-e', 'end run', a['text']],
-                               capture_output=True)
+                show_notification(a['text'])
     previous = []
     try:
         previous = json.loads(read(os.path.join(STATE, 'watchdog.json')))['fixes']

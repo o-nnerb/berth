@@ -149,7 +149,7 @@ def response(data):
     offender = unqueued(without_heredocs(command), guard_rules())
     if not offender:
         return None
-    reason = (f'`{offender}` must go through the berth queue so parallel sessions do not fight over this Mac. '
+    reason = (f'`{offender}` must go through the berth queue so parallel sessions do not fight over this machine. '
               'Run it as `berth build -- <command>` if it compiles, or `berth run -- <command>` to test or execute; '
               'add `--sim <class>` when it needs a simulator and write {udid} where the device id goes '
               "(for example -destination 'id={udid}'). For an interactive simulator use `berth reserve`. "

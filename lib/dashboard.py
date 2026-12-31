@@ -23,13 +23,18 @@ def output(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout
 
 
-libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
-libc.mach_host_self.restype = ctypes.c_uint
+libc = None
+if common.MAC:
+    libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+    libc.mach_host_self.restype = ctypes.c_uint
 ticks_before = []
 
 
 def ticks():
     """System CPU counters (user, system, idle, nice)."""
+    if not libc:  # /proc/stat: user nice system idle iowait irq softirq steal
+        c = [int(x) for x in read('/proc/stat').split('\n', 1)[0].split()[1:9]]
+        return [c[0], c[2] + sum(c[5:]), c[3] + c[4], c[1]]
     info, n = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
     libc.host_statistics(libc.mach_host_self(), 3, info, ctypes.byref(n))  # 3 = HOST_CPU_LOAD_INFO
     return list(info)
@@ -46,8 +51,25 @@ def cpu_total():
     return round(100 * (1 - d[2] / sum(d))) if sum(d) else 0
 
 
+def linux_pressure():
+    """1 normal, 2 high, 4 critical, as macOS numbers it; from the share of time stalled on memory."""
+    stalled = {kind: float(v) for kind, v in re.findall(r'^(some|full) avg10=([\d.]+)', read('/proc/pressure/memory'), re.M)}
+    return 4 if stalled.get('full', 0) > 10 else 2 if stalled.get('some', 0) > 10 else 1
+
+
+def linux_memory():
+    v = {k: int(n) for k, n in re.findall(r'^(\w+):\s+(\d+)', read('/proc/meminfo'), re.M)}  # in kB
+    gb = 2.0 ** 20
+    ram = round((v['MemTotal'] - v['MemAvailable']) / gb, 1)
+    peak['ram'] = max(peak['ram'], ram)
+    return {'used': ram, 'peak': peak['ram'], 'total': round(v['MemTotal'] / gb),
+            'swap': round((v['SwapTotal'] - v['SwapFree']) / gb, 1), 'pressure': linux_pressure()}
+
+
 def memory():
     """Same math as Activity Monitor: app memory + wired + compressed."""
+    if not common.MAC:
+        return linux_memory()
     vm = output('vm_stat')
     page = int(re.search(r'page size of (\d+)', vm).group(1))
     v = {k.strip('"'): int(n) for k, n in re.findall(r'^(.+?):\s+(\d+)\.', vm, re.M)}
@@ -64,10 +86,10 @@ def memory():
 
 
 def alive(pid):
-    # macOS reuses process numbers: it only counts if the pid is still a queue process
+    # process numbers get reused: it only counts if the pid is still a queue process
     try:
         os.kill(int(pid), 0)
-        cmd = output('ps', '-p', str(int(pid)), '-o', 'command=')
+        cmd = output('ps', '-ww', '-p', str(int(pid)), '-o', 'command=')
     except (OSError, ValueError):
         return False
     return CORE in cmd
@@ -85,7 +107,7 @@ def locked(lock):
 
 
 def processes():
-    out = output('ps', '-axo', 'pid=,ppid=,%cpu=,etime=,command=')
+    out = output('ps', '-ww', '-axo', 'pid=,ppid=,%cpu=,etime=,command=')
     procs, children = {}, {}
     for line in out.splitlines():
         c = line.split(None, 4)
@@ -94,6 +116,7 @@ def processes():
         pid, ppid = int(c[0]), int(c[1])
         procs[pid] = {'ppid': ppid, 'cpu': float(c[2].replace(',', '.')), 'etime': c[3], 'cmd': c[4]}
         children.setdefault(ppid, []).append(pid)
+    common.measure_cpu(procs)
     return procs, children
 
 
@@ -154,9 +177,8 @@ def slot_rows():
     for cls, ids in common.resources().items():
         on = [i for i in ids if i not in off]
         for n, i in enumerate(ids):
-            custom = values.get('group.' + cls)
-            group = ('group:' + custom if custom else 'android' if i.startswith('emulator-')
-                     else 'ios' if len(i) == 36 and i.count('-') == 4 else 'other')
+            title = values.get('group.' + cls) or (common.kind_of(i) or {}).get('title')
+            group = 'group:' + title if title else 'other'
             label = f'{cls}#{n + 1}' if n else cls
             if i in off:
                 rows.append((label + ' · off', None, None, group))
@@ -249,7 +271,7 @@ PAGE = """<!doctype html><html lang="en-US"><meta charset="utf-8"><title>Berth</
 <style>
 :root{--bg:#f5f5f7;--c:#fff;--t:#1d1d1f;--s:#6e6e73;--l:#e5e5ea;--ok:#1a7f37;--al:#9a6700;--er:#c62828}
 @media(prefers-color-scheme:dark){:root{--bg:#161618;--c:#232326;--t:#f2f2f7;--s:#98989d;--l:#38383a;--ok:#4cd964;--al:#ffd60a;--er:#ff6961}}
-body{margin:0;padding:20px;background:var(--bg);color:var(--t);font:14px/1.45 -apple-system,sans-serif;max-width:860px;margin:auto}
+body{margin:0;padding:20px;background:var(--bg);color:var(--t);font:14px/1.45 -apple-system,system-ui,sans-serif;max-width:860px;margin:auto}
 h1{font-size:19px;margin:0}h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--s);margin:22px 0 8px}
 .top{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
 .muted{color:var(--s)}.ok{color:var(--ok)}.warn{color:var(--al)}.bad{color:var(--er)}
@@ -263,8 +285,6 @@ table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;border-bottom
 <h2>Machine</h2><div class="grid" id="machine"></div>
 <h2>Watchdog</h2><div class="card" id="watchdog"></div>
 <h2>Slots</h2><div class="grid" id="slots"></div>
-<div id="block-ios" hidden><h2>iOS simulators</h2><div class="grid pairs" id="ios"></div></div>
-<div id="block-android" hidden><h2>Android emulators</h2><div class="grid pairs" id="android"></div></div>
 <div id="block-other" hidden><h2>Other resources</h2><div class="grid pairs" id="other"></div></div>
 <div id="groups"></div>
 <div id="block-outside" hidden><h2>Outside the queue</h2><div class="card" id="outside"></div></div>
@@ -300,7 +320,7 @@ async function refresh(){
       meter('CPU',e.cpu+'%',e.cpu/100,high?'warn':'ok','load '+e.load+' on '+e.cores+' cores · '+e.compilers+' compilers'),
       meter('Memory',m.used.toLocaleString('en-US')+' of '+m.total+' GB',m.used/m.total,pressure[1],pressure[0]+' · swap '+m.swap.toLocaleString('en-US')+' GB · peak '+m.peak.toLocaleString('en-US')+' GB'));
     const t=$('top');t.textContent=e.disk+' GB free on disk'+(e.disk<e.risk?' · AT RISK (limit '+e.risk+' GB)':'')+' · '+e.time;t.className=e.disk<e.risk?'bad':'muted';
-    for(const g of ['','ios','android','other']){const c=e.slots.filter(v=>v.group===g);$(g||'slots').replaceChildren(...c.map(card));if(g)$('block-'+g).hidden=!c.length}
+    for(const g of ['','other']){const c=e.slots.filter(v=>v.group===g);$(g||'slots').replaceChildren(...c.map(card));if(g)$('block-'+g).hidden=!c.length}
     const names=[...new Set(e.slots.map(v=>v.group).filter(g=>g.startsWith('group:')))];
     $('groups').replaceChildren(...names.map(g=>{const b=el('div'),grid=el('div','grid pairs');grid.append(...e.slots.filter(v=>v.group===g).map(card));b.append(el('h2','',g.slice(6)),grid);return b}));
     const w=e.watchdog;
@@ -403,7 +423,7 @@ def stop():
     if not found:
         return print('the dashboard is not running')
     pid = found[1]
-    if 'dashboard.py' not in output('ps', '-p', str(int(pid)), '-o', 'command='):
+    if 'dashboard.py' not in output('ps', '-ww', '-p', str(int(pid)), '-o', 'command='):
         sys.exit('berth: that process does not look like the dashboard; not stopping it')
     os.kill(int(pid), signal.SIGTERM)
     print('dashboard stopped')

@@ -1,4 +1,4 @@
-# Jobs on another Mac over SSH. Sourced by berth-core.sh.
+# Jobs on another machine over SSH. Sourced by berth-core.sh.
 # The current folder is copied there with rsync and the other machine's own berth queues the command,
 # so slots and simulators are always counted on the machine that does the work.
 # The link can be any network the two Macs share, including a Thunderbolt or USB4 cable
@@ -22,11 +22,11 @@ reach() { # <name>: the first address that answers, in ADDRESS; list the cable f
     check_address "$a"
     ssh "${SSH_OPTIONS[@]}" "$a" true </dev/null >/dev/null 2>&1 && { ADDRESS=$a; return 0; }
   done
-  die "cannot reach '$1' ($list): is it awake, with Remote Login on and your SSH key authorized?"
+  die "cannot reach '$1' ($list): is it awake, with SSH (Remote Login on a Mac) on and your SSH key authorized?"
 }
 
 on_machine() { # <script>: run a script on ADDRESS, whatever its login shell is
-  printf 'export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"\n%s\n' "$1" | ssh "${SSH_OPTIONS[@]}" "$ADDRESS" bash -s
+  printf 'export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"\n%s\n' "$1" | ssh "${SSH_OPTIONS[@]}" "$ADDRESS" bash -s
 }
 
 copy_key() { # one remote copy per local folder (and owner, when given)

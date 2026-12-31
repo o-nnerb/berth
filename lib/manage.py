@@ -19,6 +19,8 @@ KEYS = {
     'wait_for_xcode': ('a build waits for your open Xcode to finish compiling (1 or 0)', '1', 0),
     'lock_options': ('options whose folder one command at a time may use', '-derivedDataPath', None),
     'disabled_rules': ('tool rules that are off', '', None),
+    'disabled_devices': ('device kinds that are off', '', None),
+    'disabled_cleanup': ('cleanup rules that are off', '', None),
     'remote_min_disk_gb': ('free GB another machine needs before receiving a copy', '10', 0),
     'cleanup': ('automatic cleanup when the disk is at risk (1 or 0)', '0', 0),
     'cleanup_root': ('project folders where cleanup looks for .build (separated by :)', '', None),

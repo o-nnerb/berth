@@ -42,7 +42,7 @@ class Sandbox(unittest.TestCase):
         executable(f'{self.tmp}/sdk/emulator/emulator', '#!/bin/sh\ncat "$FAKES/avds" 2>/dev/null\n')
         self.env = {
             'PATH': f'{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': self.folder('home'), 'TMPDIR': self.folder('tmpdir'),
-            'LANG': 'de_DE.UTF-8', 'FAKES': self.fakes, 'ANDROID_HOME': f'{self.tmp}/sdk',
+            'LANG': 'de_DE.UTF-8', 'PERL_BADLANG': '0', 'FAKES': self.fakes, 'ANDROID_HOME': f'{self.tmp}/sdk',
             'BERTH_STATE': f'{self.tmp}/state', 'BERTH_CONFIG': f'{self.tmp}/conf', 'BERTH_RESOURCES': f'{self.tmp}/conf/resources',
             'BERTH_WATCHDOG': '0', 'BERTH_WAIT_FOR_XCODE': '0', 'BERTH_POLL': '0.1', 'BERTH_DISK_FREE_GB': '100',
             'BERTH_CORES': '10', 'BERTH_MEMORY_GB': '32',  # 2 build slots, 2 run slots, 5 jobs

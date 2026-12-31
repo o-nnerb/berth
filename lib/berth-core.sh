@@ -32,7 +32,7 @@ Berth: a local queue for builds, tests and shared resources.
   berth rule [list | off <name> | on <name>]
   berth remote [list | add <name> <user@host>... | rm <name> | check <name>]
   berth remote fetch <name> <remote-path> <destination> | clean <name>
-  berth cleanup [--delete]                                   without --delete it only lists
+  berth cleanup [--delete | --rules]                         without --delete it only lists
   berth instructions                                         the CLAUDE.md text
   berth version
 
@@ -56,10 +56,19 @@ number() { # <name> <value> <minimum> <default>: leaves the number in NUM
   NUM=$4
 }
 
+host_cores() {
+  if [ "$(uname -s)" = Darwin ]; then /usr/sbin/sysctl -n hw.ncpu; else nproc; fi
+}
+host_memory_gb() {
+  if [ "$(uname -s)" = Darwin ]; then echo $(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))
+  # Linux reports a bit less than is installed (the kernel keeps some), so round up
+  else awk '/^MemTotal:/ { printf "%d\n", ($2 + 1048575) / 1048576 }' /proc/meminfo
+  fi
+}
 load() {
   local cores memory n m j t
-  cores=${BERTH_CORES:-$(/usr/sbin/sysctl -n hw.ncpu)}
-  memory=${BERTH_MEMORY_GB:-$(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))}
+  cores=${BERTH_CORES:-$(host_cores)}
+  memory=${BERTH_MEMORY_GB:-$(host_memory_gb)}
   # one slot for every 5 cores and 16 GB, from 1 to 4
   n=$((cores / 5)); m=$((memory / 16)); [ $m -lt $n ] && n=$m; [ $n -lt 1 ] && n=1; [ $n -gt 4 ] && n=4
   number build_slots "$(cfg BERTH_BUILD_SLOTS build_slots "$n")" 1 "$n"; BUILD_SLOTS=$NUM
@@ -72,7 +81,6 @@ load() {
   LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options -derivedDataPath)
   WAIT_FOR_XCODE=$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)
   POLL=${BERTH_POLL:-2}
-  ADB=${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb
   STATE=${BERTH_STATE:-/tmp/berth-$(id -u)}
   export BERTH_STATE=$STATE BERTH_RESOURCES=$RESOURCES BERTH_CONFIG=$CONF BERTH_JOBS=$JOBS
   # the disk limit is not exported: the watchdog re-reads it from the file while it is up
@@ -124,27 +132,40 @@ check_resource() {
   is_disabled "$1" && die "resource '$1' is off (berth resource on $1)"
   [ -n "$(class_of "$1")" ] && return 0
   # a one-off device (a temporary one, not in the configuration)
-  case "$1" in emulator-[0-9]*|????????-????-????-????-????????????) return 0 ;; esac
+  kind_of "$1" >/dev/null && return 0
   die "resource '$1' is not configured in $RESOURCES (classes: $(echo $(classes))). See: berth setup, berth resource"
 }
-type_of() { # ios | android | generic
-  case "$1" in
-    emulator-[0-9]*) echo android ;;
-    ????????-????-????-????-????????????) echo ios ;;
-    *) echo generic ;;
-  esac
+
+# device kinds: what a resource is and how to look after it, from share/devices/ and yours
+kind_of() { # <id>: the definition whose match pattern fits the id
+  local f p patterns
+  while IFS= read -r f; do
+    read -ra patterns <<<"$(field "$f" match)"
+    for p in ${patterns[@]+"${patterns[@]}"}; do
+      case "$1" in $p) echo "$f"; return 0 ;; esac
+    done
+  done <<<"$(definitions devices disabled_devices BERTH_DISABLED_DEVICES)"
+  return 1
+}
+device_command() { # <id> <field>: run that command of its kind; $id, $port and $name are set
+  local f cmd key
+  f=$(kind_of "$1") || return 0
+  cmd=$(field "$f" "$2"); [ -n "$cmd" ] || return 0
+  key=$(field "$f" name_key)
+  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") /bin/sh -c "$(field "$f" prelude)
+$cmd" </dev/null
 }
 
-disposable() { # only a configured iOS simulator: berth erases it before and after each use
-  [ "$(type_of "$1")" = ios ] || return 1
-  local c; c=$(class_of "$1")
+disposable() { # only a configured resource whose kind can be erased: before and after each use
+  local c f
+  f=$(kind_of "$1") && [ -n "$(field "$f" erase)" ] || return 1
+  c=$(class_of "$1")
   [ -n "$c" ] && case " $(value_of disposable) " in *" $c "*) return 0 ;; esac
   return 1
 }
 wipe() { # only while holding the device lock
   disposable "$1" || return 0
-  xcrun simctl shutdown "$1" >/dev/null 2>&1
-  xcrun simctl erase "$1" >/dev/null 2>&1 || warn "could not erase simulator $1"
+  device_command "$1" erase >/dev/null 2>&1 || warn "could not erase $1"
 }
 
 resource_command() { # <before|after> <id>: your own command, from the resources file, with {id}
@@ -159,14 +180,8 @@ tidy() { # a shared resource goes back to its defaults; shut down if nobody is w
   [ -n "$c" ] || return 0
   resource_command after "$1"
   disposable "$1" && { wipe "$1"; return 0; }
-  case "$(type_of "$1")" in
-    android) waiting "q-$c" || waiting "dev-$1" || "$ADB" -s "$1" emu kill >/dev/null 2>&1 ;;
-    ios)
-      xcrun simctl ui "$1" appearance light >/dev/null 2>&1
-      xcrun simctl ui "$1" content_size large >/dev/null 2>&1
-      xcrun simctl status_bar "$1" clear >/dev/null 2>&1
-      waiting "q-$c" || waiting "dev-$1" || xcrun simctl shutdown "$1" >/dev/null 2>&1 ;;
-  esac
+  device_command "$1" reset >/dev/null 2>&1
+  waiting "q-$c" || waiting "dev-$1" || device_command "$1" shutdown >/dev/null 2>&1
   return 0
 }
 
@@ -185,10 +200,10 @@ busy() { [ -e "$STATE/$1.lock" ] && ! (exec 6>>"$STATE/$1.lock"; flock_fd 6 6); 
 
 # ticket: a file holding the owner's name; empty = already served or abandoned.
 # The first live ticket of a queue is next in line (arrival order).
-# macOS reuses process numbers: it only counts if the pid is still a berth process
+# process numbers get reused: it only counts if the pid is still a berth process
 alive() {
   [ -s "$1" ] || return 1
-  case "$(ps -p "${1##*.}" -o command= 2>/dev/null)" in *berth-core.sh*) return 0 ;; esac
+  case "$(ps -ww -p "${1##*.}" -o command= 2>/dev/null)" in *berth-core.sh*) return 0 ;; esac
   return 1
 }
 first_in_line() { # <queue> <my ticket> [flex]: "flex" skips those that only take the first resource (.only mark)
@@ -244,7 +259,7 @@ release() {
 }
 
 xcode_compiling() { # is the user's own Xcode compiling?
-  ps -axo pid=,ppid=,comm= | awk '{p=$1; pp[p]=$2; $1=""; $2=""; c[p]=$0}
+  ps -ww -axo pid=,ppid=,comm= | awk '{p=$1; pp[p]=$2; $1=""; $2=""; c[p]=$0}
     END { for (p in c) { if (c[p] !~ /\/(swift-frontend|clang)$/) continue
             a=pp[p]; n=0
             while (a>1 && n++<10) { if (c[a] ~ /\/Contents\/MacOS\/Xcode$/) exit 0; a=pp[a] } }
@@ -260,14 +275,14 @@ wait_for_xcode() {
 
 field() { sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//'; } # <file> <key>
 
-rule_files() { # rules in force: yours replace the packaged ones with the same name
+definitions() { # <folder> <disabled key> <variable>: files in force; yours replace the packaged ones by name
   local f n off
-  off=" $(cfg BERTH_DISABLED_RULES disabled_rules "") "
-  for f in "$CONF"/rules/*.conf "$DIR"/../share/rules/*.conf; do
+  off=" $(cfg "$3" "$2" "") "
+  for f in "$CONF/$1"/*.conf "$DIR/../share/$1"/*.conf; do
     [ -f "$f" ] || continue
     n=${f##*/}; n=${n%.conf}
     case "$off" in *" $n "*) continue ;; esac
-    case "$f" in "$DIR"/*) [ -f "$CONF/rules/$n.conf" ] && continue ;; esac
+    case "$f" in "$DIR"/*) [ -f "$CONF/$1/$n.conf" ] && continue ;; esac
     echo "$f"
   done
 }
@@ -291,7 +306,7 @@ has_flag() { # <flag> <arguments...>: "-j", "-j4" and "--jobs=4" count
 pick_rule() { # <lane> <program> <arguments...>
   local lane=$1 prog=$2 f a list actions general="" word file; shift 2
   RULE="" DETECTED=""
-  list=$(rule_files) # before set -f: the list needs globbing
+  list=$(definitions rules disabled_rules BERTH_DISABLED_RULES) # before set -f: the list needs globbing
   set -f
   while IFS= read -r f; do
     case " $(field "$f" programs) " in
@@ -591,10 +606,8 @@ case "$cmd" in
     check_resource "$class"
     number minutes "${3:-15}" 1 15
     hold_reservation run 0 "${3:-15}" "$class"; id=$(cat "$STATE/active.$OWNER.run")
-    if [ "$(type_of "$id")" = android ]; then
-      avd=$(value_of "avd.$id")
-      [ -n "$avd" ] && warn "start it with: ${ANDROID_HOME:-$HOME/Library/Android/sdk}/emulator/emulator -avd $avd -port ${id#emulator-}"
-    fi
+    hint=$(device_command "$id" start_hint)
+    [ -z "$hint" ] || warn "start it with: $hint"
     echo "$id" ;;
   renew) prepare; OWNER=$(owner_name "${1:?give the name}"); for f in "$STATE/active.$OWNER".*; do [ -e "$f" ] && touch "$f"; done ;;
   release) prepare; OWNER=$(owner_name "${1:?give the name}"); rm -f "$STATE/active.$OWNER.run" "$STATE/active.$OWNER.build" ;;

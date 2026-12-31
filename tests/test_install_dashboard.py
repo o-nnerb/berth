@@ -91,7 +91,7 @@ class Dashboard(Sandbox):
         slots = {v['name']: v for v in state['slots']}
         self.assertEqual(slots['build']['owner'], 'a')
         self.assertEqual([x['who'] for x in slots['build']['waiting']], ['b'])
-        self.assertEqual(slots['iphone']['group'], 'ios')
+        self.assertEqual(slots['iphone']['group'], 'group:iOS simulators')
         self.assertEqual(slots['port']['group'], 'other')
         self.assertEqual(slots['tv']['group'], 'group:Living room')
         self.assertIn('port#2 · off', slots)
