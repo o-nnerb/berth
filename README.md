@@ -1,91 +1,305 @@
-# berth
+# Berth
 
-Filas de build, testes e simuladores no macOS, para várias sessões do Claude Code
-dividirem a mesma máquina sem se atrapalhar.
+A local queue for builds, tests and shared resources, for several sessions (people, agents, scripts) on the same Mac. A *berth* is a ship's place at the quay: each one waits its turn.
 
-## Instalação
+Too much parallelism freezes the machine and ends up slower than running one after another. Berth keeps a fixed number of slots, serves them in arrival order and gives each simulator, emulator, port or database one owner at a time.
 
-Requer Xcode 16 ou superior. A fórmula compila a partir da `main`, e só funciona depois
-que este repositório estiver publicado em `github.com/o-nnerb/berth`.
+- **Slots** for `build` (compiles) and `run` (tests and executes), sized from cores and memory, adjustable.
+- **Resources**: iOS simulators, Android emulators or any set of items (ports, databases, environments).
+- **Rules per tool**: Xcode, SwiftPM, Gradle, Maven, Cargo, Go, .NET, CMake, Jest, Vitest, Playwright and the ones you write. A command without a rule is queued too.
+- **Claude Code hook** (`berth init`) that sends heavy commands to the queue.
+- **Other Macs** over SSH, including through a Thunderbolt or USB4 cable.
+- **Watchdog** that fixes leftovers and warns about a stuck slot or a full disk. It never kills a process.
+- **Dashboard** on localhost, read only.
+
+## Requirements
+
+macOS, Homebrew and the Xcode command line tools (`python3` and `perl`). No other dependency.
+
+## Install
 
 ```bash
 brew tap o-nnerb/berth https://github.com/o-nnerb/berth
 ```
 
-```bash
-brew install --HEAD o-nnerb/berth/berth
-```
-
-Sem Homebrew:
+Recent Homebrew versions ask you to trust third-party taps:
 
 ```bash
-swift build -c release
-```
-
-## Uso
-
-```bash
-berth run -- swift build
+brew trust o-nnerb/berth
 ```
 
 ```bash
-berth run --sim "iPhone 17" -- xcodebuild test -scheme App -destination 'id={udid}'
+brew install o-nnerb/berth/berth
 ```
 
-| Comando | O que faz |
-| --- | --- |
-| `berth run [opções] -- <cmd>` | Espera a vez, roda o comando e devolve o código de saída dele |
-| `berth status [--json]` | Jobs rodando e esperando |
-| `berth sims` | Simuladores e qual job está com cada um |
-| `berth limit [<fila> <n>]` | Mostra ou muda o limite de cada fila |
-| `berth cancel <id>` | Encerra um job |
-| `berth init [--project <dir>]` | Integra um projeto ao Claude Code |
+```bash
+berth setup --dry-run
+```
 
-Opções do `run`: `--lane build|test|sim`, `--sim <nome|udid>`, `--label <texto>`,
-`--wait-timeout <s>` (sai com código 75) e `--shutdown` (desliga o simulador no fim).
+To update: `brew update` and `brew upgrade berth`. To publish a new version, change `version` in `Formula/berth.rb` and `VERSION` in `lib/berth-core.sh`.
 
-### Filas
+## Setup
 
-| Fila | Limite padrão |
-| --- | --- |
-| `build` | 1 |
-| `test` | 1 |
-| `sim` | 2 simuladores alocados ao mesmo tempo, somando todas as filas |
+`berth setup` detects what already exists and writes `~/.config/berth/`. It never deletes a simulator.
 
-A fila é escolhida pelo comando (`test` se ele contém `test`; senão `build`). A ordem é
-de chegada, mas um job parado esperando um simulador não trava os que não precisam dele.
+| Command | What it does |
+|---|---|
+| `berth setup --dry-run` | shows what it would do |
+| `berth setup` | uses the simulators and AVDs that exist |
+| `berth setup --create` | creates simulators just for the queue (`berth-iphone-1`...) |
+| `berth setup --create --old-ios 18.6` | adds class `iphone18`, erased on every use |
+| `berth setup --reset` | starts over, keeping `resources.previous` |
 
-`--sim` reserva o aparelho com exclusividade, dá boot nele, troca `{udid}` nos
-argumentos e exporta `BERTH_SIM_UDID`. Um nome só casa com o runtime mais novo.
+A shared simulator goes back to light mode and the default text size, and is shut down after use. To leave yours alone, use `--create`. Setup does not create AVDs: create them in Android Studio and run `berth setup`.
+
+## Use
+
+```bash
+berth build -- xcodebuild build-for-testing -scheme App -destination 'generic/platform=iOS Simulator'
+```
+
+```bash
+berth build -- ./gradlew assembleDebug
+```
+
+```bash
+berth build -- npm run build
+```
+
+```bash
+berth run --sim iphone -- xcodebuild test-without-building -scheme App -destination 'id={udid}'
+```
+
+```bash
+berth run --resource port -- sh -c 'PORT={id} npm run e2e'
+```
+
+| Command | What it does |
+|---|---|
+| `berth build -- <command>` | compiles, in a build slot |
+| `berth run [--sim <class>] -- <command>` | tests and executes; `{udid}` or `{id}` becomes the resource |
+| `berth reserve <class> <name> [min]` | holds a resource for interactive use and prints its id (15 min) |
+| `berth renew <name>` / `berth release <name>` | extends or drops the reservation |
+| `berth status` | slots, resources, queues, alerts and disk |
+| `berth dashboard` | web page on localhost |
+
+Variables: `BERTH_OWNER` (who is asking), `BERTH_URGENT=1` (jumps ahead of those waiting, without stopping running jobs), `BERTH_TICKET` (redoes a cancelled request without losing its place). The command receives `BERTH_JOBS`, `BERTH_UDID` and `BERTH_ID`.
+
+A command without `{udid}`/`{id}` is only served on the first resource of the class, because there may be a fixed id inside it.
 
 ## Claude Code
 
-Dentro do projeto:
+Inside a project:
 
 ```bash
 berth init
 ```
 
-Isso acrescenta, sem apagar o que já existe:
+It adds two things, and can be run again:
 
-- um hook `PreToolUse` em `.claude/settings.json`, que recusa `xcodebuild`,
-  `swift build`, `swift test` e `simctl boot` fora da fila e explica como enfileirar;
-- um bloco em `CLAUDE.md` com as instruções de uso.
+- a `PreToolUse` hook for `Bash` in `.claude/settings.json`, keeping everything else that is there;
+- a short block in `CLAUDE.md`, between `<!-- berth:begin -->` and `<!-- berth:end -->`, explaining the commands.
 
-O hook é um guia, não uma barreira de segurança: scripts, `make` ou `fastlane` passam
-por ele. `BERTH_SKIP=1 <comando>` pula a fila de propósito.
+The hook denies heavy commands that skip the queue (`xcodebuild`, `swift build|test`, `gradle`, `mvn`, `cargo`, `go`, `dotnet`, `cmake --build`, `playwright test`, `simctl boot`) and tells Claude how to run them. It never approves or rewrites a command. Put `BERTH_SKIP=1` before a command to let it through. `npm`, `jest` and `vitest` are not guarded; write a rule with `guard=` if you want them to be.
 
-Cuidado ao liberar `Bash(berth run:*)` nas permissões: isso libera **qualquer** comando
-colocado depois de `--`.
+The hook is a guide, not a security boundary: a command hidden inside a script or a `Makefile` goes through. Also note that allowing `Bash(berth build:*)` or `Bash(berth run:*)` in Claude Code's permissions allows **any** command after `--`.
 
-## Como funciona
+`berth instructions` prints the `CLAUDE.md` text, if you prefer to paste it yourself.
 
-Não há daemon. Cada `berth run` cria um ticket em
-`~/Library/Application Support/berth` (ou `$BERTH_HOME`) e mantém um `flock` sobre ele.
-Se o processo morrer, o kernel solta a trava e a vaga é liberada.
-
-## Desenvolvimento
+## Dashboard
 
 ```bash
-swift test
+berth dashboard
 ```
+
+Starts the dashboard in the background, if it is not already up, and opens `http://localhost:8770/`. It only listens on this machine and changes nothing.
+
+| Option | What it does |
+|---|---|
+| `--no-open` | starts it and only prints the address |
+| `--foreground` | runs in the terminal until Ctrl+C |
+| `--stop` | stops it |
+
+Change the port with `berth config set port 9000`.
+
+## Other Macs
+
+Send a build or a test run to another Mac. Berth copies the current folder there with `rsync` and that machine's own berth queues the command, so slots and simulators are counted where the work happens.
+
+**On the other Mac**: install berth, run `berth setup`, turn on *System Settings → General → Sharing → Remote Login* and authorize your SSH key.
+
+**By cable**: connect the two Macs with a Thunderbolt or USB4 cable and macOS creates a *Thunderbolt Bridge* network between them; use the other Mac's `name.local` or its address on that network. A charge-only or plain USB 2 cable does not create a network, and SSH needs one.
+
+```bash
+berth remote add mini me@mini-cable.local me@mini.local
+```
+
+Addresses are tried in order, so list the cable first. Then:
+
+```bash
+berth build --on mini -- xcodebuild build-for-testing -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath '{dd}'
+```
+
+```bash
+berth run --on mini --sim iphone -- xcodebuild test-without-building -scheme App -destination 'id={udid}' -derivedDataPath '{dd}'
+```
+
+| Command | What it does |
+|---|---|
+| `berth remote list` / `rm <name>` | the machines you added |
+| `berth remote check <name>` | which address answers, and the status there |
+| `berth status --on <name>` | slots and queues there |
+| `berth remote fetch <name> <path> <destination>` | brings a result back; relative to the copy, `{dd}` allowed |
+| `berth remote clean <name>` | removes the copy of the current folder over there |
+
+Things to know:
+
+- Run from the project folder. The home folder and anything above it are refused.
+- The copy lives in `~/berth-remote/<name>-<id>/`: `src` mirrors your folder, `dd` is its DerivedData (`{dd}` in the command).
+- **Not copied**: `.git`, `.build`, `DerivedData`, `xcuserdata`, `.env*`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, and whatever you list in `.berthignore`. Everything else goes, so list any other secret there, and only send a project to a machine that may hold it.
+- Code signing, provisioning and dependencies are whatever that machine has.
+- Ctrl+C here stops the job there. The other Mac needs free disk space (`remote_min_disk_gb`, 10 by default).
+
+## Settings
+
+`berth config` lists everything in effect.
+
+```bash
+berth config set build_slots 3
+```
+
+```bash
+berth config set disk_risk_gb 30
+```
+
+| Key | Default |
+|---|---|
+| `build_slots`, `run_slots` | 1 for every 5 cores and 16 GB, from 1 to 4 |
+| `jobs` | cores ÷ build slots, limited by memory |
+| `timeout_min` | 60 (stops the job) |
+| `disk_risk_gb` | 20 |
+| `disk_target_gb`, `disk_critical_gb` | twice and half the risk |
+| `port`, `notify`, `wait_for_xcode` | 8770, 1, 1 |
+| `lock_options` | `-derivedDataPath` (add others: `--outDir`) |
+| `disabled_rules` | empty |
+| `remote_min_disk_gb` | 10 |
+| `cleanup`, `cleanup_root` | 0, empty |
+
+**Disk.** Below `disk_risk_gb`, `status` says AT RISK, the dashboard turns red, the watchdog notifies and `build`/`run` warn when they start. Nothing is blocked.
+
+## Resources
+
+```bash
+berth resource list
+```
+
+```bash
+berth resource add iphone --create
+```
+
+```bash
+berth resource add port 3000 3001 3002
+```
+
+```bash
+berth resource off 3002
+```
+
+```bash
+berth resource on 3002
+```
+
+```bash
+berth resource rm port
+```
+
+`off` keeps the item in the configuration without using it; `rm` takes it out of the queue. Neither deletes the simulator from the computer. Both work on one id or a whole class.
+
+The file `~/.config/berth/resources` also takes your own commands before and after each use:
+
+```
+database=app_test_1 app_test_2
+after.database=psql -d {id} -f ~/scripts/clean.sql
+```
+
+The command runs as you: treat the file like a script.
+
+## Tool rules
+
+Each rule is a `.conf` file. The packaged ones are in `share/rules/`; yours go in `~/.config/berth/rules/`. One of yours with the same name replaces the packaged one.
+
+```bash
+berth rule list
+```
+
+```bash
+berth rule off cargo
+```
+
+Example, `~/.config/berth/rules/turbo.conf`:
+
+```
+programs=turbo
+actions=build
+lane=build
+jobs=--concurrency={jobs}
+jobs_present=--concurrency
+guard=build
+```
+
+| Field | Meaning |
+|---|---|
+| `programs` | executable names (required) |
+| `actions` | only applies with one of these arguments |
+| `lane` | `build` or `run`; refuses the command in the other |
+| `reason` | text of the refusal |
+| `forbidden=1` | always refused |
+| `jobs` | option appended, with `{jobs}` |
+| `jobs_present` | if the command already has one of these, nothing is appended |
+| `env` | `NAME=value`, with `{jobs}`; may repeat |
+| `exclusive` | one at a time under that name |
+| `detect_word`, `detect_files` | the rule also applies to a script of yours |
+| `guard` | arguments the Claude Code hook refuses outside the queue (`*` for any) |
+| `guard_except` | arguments that let it through anyway |
+
+The rule is chosen by the name of the program you give the queue. In `npm run build` the program is `npm`: to limit what it calls inside, use `env` or `"$BERTH_JOBS"` in the script.
+
+## Cleanup
+
+Off by default. `berth cleanup` only lists; `--delete` removes what rebuilds itself (idle DerivedData, caches). To also clean Swift package `.build` folders and turn on automatic cleanup at the risk limit:
+
+```bash
+berth config set cleanup_root ~/Projects
+```
+
+```bash
+berth config set cleanup 1
+```
+
+## Several users on one Mac
+
+Each user has their own queue, configuration and watchdog (state in `/tmp/berth-<uid>`, readable only by them). Simulators are already per user. **Slots are not added up across users**: if two use it at the same time, lower `build_slots` and `run_slots` for each.
+
+## Development
+
+```bash
+/usr/bin/python3 -B -m unittest discover -s tests
+```
+
+The tests use fake state, configuration, HOME, `xcrun`, `adb`, `emulator`, `ssh` and `rsync`: they touch no simulator, no queue in use and no other machine. They take about 4 minutes.
+
+## Uninstall
+
+```bash
+berth dashboard --stop
+```
+
+```bash
+brew uninstall berth
+```
+
+```bash
+brew untap o-nnerb/berth
+```
+
+The configuration stays in `~/.config/berth`; delete it if you will not use it again. In projects where you ran `berth init`, remove the hook from `.claude/settings.json` and the block from `CLAUDE.md`.

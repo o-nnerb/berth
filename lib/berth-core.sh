@@ -1,0 +1,608 @@
+#!/bin/bash
+# Berth core: BUILD slots (compile) and RUN slots (test and execute), plus one owner per resource
+# (simulator, emulator, port, database...). Arrival order comes from ticket files; the lock belongs to
+# the kernel, so a slot frees itself if its process dies. Per-tool rules live in share/rules/.
+# Unquoted expansions in this file are on purpose (lists of ids, options and rule patterns).
+# shellcheck disable=SC2046,SC2064,SC2174,SC2206,SC2254
+set -u
+VERSION=1.0.0
+DIR=$(cd -P "$(dirname "$0")" && pwd)
+SELF=$DIR/berth-core.sh
+CONF=${BERTH_CONFIG:-$HOME/.config/berth}
+RESOURCES=${BERTH_RESOURCES:-$CONF/resources}
+
+die() { echo "berth: $*" >&2; exit 2; }
+warn() { echo "berth: $*" >&2; }
+
+usage() {
+  cat <<'END'
+Berth: a local queue for builds, tests and shared resources.
+
+  berth build [--on <machine>] -- <command>                  compile
+  berth run [--on <machine>] [--sim <class>] -- <command>    test and execute; {udid} or {id} becomes the resource
+  berth reserve <class> <name> [minutes=15]                  interactive use; prints the udid, serial or value
+  berth renew <name> | release <name>
+  berth status [--on <machine>]
+  berth dashboard [--no-open | --foreground | --stop]        local web page on localhost, read only
+
+  berth init [--project <dir>]                               add the Claude Code hook and CLAUDE.md notes
+  berth setup [--create] [--old-ios X.Y] [--reset] [--dry-run]
+  berth config [set <key> <value> | unset <key>]
+  berth resource [list | add <class> <id>... | off <id|class> | on <id|class> | rm <id|class>]
+  berth rule [list | off <name> | on <name>]
+  berth remote [list | add <name> <user@host>... | rm <name> | check <name>]
+  berth remote fetch <name> <remote-path> <destination> | clean <name>
+  berth cleanup [--delete]                                   without --delete it only lists
+  berth instructions                                         the CLAUDE.md text
+  berth version
+
+--resource is the same as --sim. BERTH_OWNER=<name> says who is asking.
+BERTH_URGENT=1 jumps ahead of those waiting (it does not stop running jobs).
+BERTH_TICKET=<time of the previous ticket> redoes a cancelled request without losing its place.
+END
+}
+
+# ---------------------------------------------------------------- configuration
+
+cfg() { # <environment variable> <file key> <default>: environment, then file, then default
+  local v=${!1:-}
+  [ -n "$v" ] || v=$(sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$CONF/config" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//')
+  printf '%s\n' "${v:-$3}"
+}
+number() { # <name> <value> <minimum> <default>: leaves the number in NUM
+  case "$2" in ''|*[!0-9]*) ;; *) [ "$2" -ge "$3" ] && { NUM=$2; return 0; } ;; esac
+  [ -n "${TOLERATE:-}" ] || die "$1 must be a whole number, at least $3 (got '$2')"
+  warn "invalid $1 ('$2'): using $4"
+  NUM=$4
+}
+
+load() {
+  local cores memory n m j t
+  cores=${BERTH_CORES:-$(/usr/sbin/sysctl -n hw.ncpu)}
+  memory=${BERTH_MEMORY_GB:-$(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))}
+  # one slot for every 5 cores and 16 GB, from 1 to 4
+  n=$((cores / 5)); m=$((memory / 16)); [ $m -lt $n ] && n=$m; [ $n -lt 1 ] && n=1; [ $n -gt 4 ] && n=4
+  number build_slots "$(cfg BERTH_BUILD_SLOTS build_slots "$n")" 1 "$n"; BUILD_SLOTS=$NUM
+  number run_slots "$(cfg BERTH_RUN_SLOTS run_slots "$n")" 1 "$n"; RUN_SLOTS=$NUM
+  # cores split between the builds, limited by memory
+  j=$(((cores + BUILD_SLOTS - 1) / BUILD_SLOTS)); t=$((memory / (BUILD_SLOTS * 2))); [ $t -lt $j ] && j=$t; [ $j -lt 2 ] && j=2
+  number jobs "$(cfg BERTH_JOBS jobs "$j")" 1 "$j"; JOBS=$NUM
+  number timeout_min "$(cfg BERTH_TIMEOUT_MIN timeout_min 60)" 1 60; TIMEOUT_MIN=$NUM
+  number disk_risk_gb "$(cfg BERTH_DISK_RISK_GB disk_risk_gb 20)" 0 20; DISK_RISK=$NUM
+  LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options -derivedDataPath)
+  WAIT_FOR_XCODE=$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)
+  POLL=${BERTH_POLL:-2}
+  ADB=${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/adb
+  STATE=${BERTH_STATE:-/tmp/berth-$(id -u)}
+  export BERTH_STATE=$STATE BERTH_RESOURCES=$RESOURCES BERTH_CONFIG=$CONF BERTH_JOBS=$JOBS
+  # the disk limit is not exported: the watchdog re-reads it from the file while it is up
+  export BERTH_BUILD_SLOTS=$BUILD_SLOTS BERTH_RUN_SLOTS=$RUN_SLOTS
+}
+
+prepare_state() { # the folder lives in /tmp: it must belong to this user and not be a link
+  [ -e "$STATE" ] || mkdir -p -m 700 "$STATE" 2>/dev/null
+  [ -d "$STATE" ] && [ ! -L "$STATE" ] && [ -O "$STATE" ] || die "unsafe state at $STATE: it must be a folder you own (not a link)"
+}
+
+disk_free() { # free GB; BERTH_DISK_FREE_GB fakes it in tests
+  [ -n "${BERTH_DISK_FREE_GB:-}" ] && { echo "$BERTH_DISK_FREE_GB"; return; }
+  local where=/System/Volumes/Data
+  [ -d "$where" ] || where=/
+  df -k "$where" | awk 'NR==2{printf "%d\n", $4 / 1048576}'
+}
+disk_at_risk() { [ "$(disk_free)" -lt "$DISK_RISK" ]; }
+
+# ---------------------------------------------------------------- resources
+
+value_of() { # <key>: its last value in the resources file
+  [ -f "$RESOURCES" ] && awk -v k="$1" '{ i = index($0, "="); if (!i) next
+      c = substr($0, 1, i - 1); gsub(/^[ \t]+|[ \t]+$/, "", c)
+      if (c == k) { v = substr($0, i + 1); gsub(/^[ \t]+|[ \t\r]+$/, "", v) } } END { print v }' "$RESOURCES"
+}
+classes() { awk -F= '{ gsub(/^[ \t]+|[ \t]+$/, "", $1) } $1 ~ /^[A-Za-z][A-Za-z0-9_-]*$/ && NF > 1 && $1 != "disposable" && $1 != "disabled" { print $1 }' "$RESOURCES" 2>/dev/null; }
+is_disabled() { case " $(value_of disabled) " in *" $1 "*) return 0 ;; esac; return 1; }
+all_ids() { case "$1" in disposable|disabled|''|*[!A-Za-z0-9_-]*) return 0 ;; esac; value_of "$1"; }
+ids_of() { # enabled only
+  local id r=""
+  for id in $(all_ids "$1"); do is_disabled "$id" || r="$r $id"; done
+  echo ${r}
+}
+is_class() { case " $(echo $(classes)) " in *" $1 "*) return 0 ;; esac; return 1; }
+class_of() { local c; for c in $(classes); do case " $(all_ids "$c") " in *" $1 "*) echo "$c"; return ;; esac; done; }
+first_id() { local l; l=$(ids_of "$1"); echo "${l%% *}"; }
+resolve() { local id=""; is_class "$1" && id=$(first_id "$1"); echo "${id:-$1}"; }
+locks_for() { # <class|id>: resource locks that can serve it
+  local id
+  if is_class "$1"; then for id in $(ids_of "$1"); do echo "dev-$id"; done; else echo "dev-$1"; fi
+}
+queue_for() { if is_class "$1"; then echo "q-$1"; else echo "dev-$1"; fi; } # the queue is named after the class
+check_resource() {
+  if is_class "$1"; then
+    [ -n "$(ids_of "$1")" ] || die "every resource in class '$1' is off (berth resource on $1)"
+    return 0
+  fi
+  is_disabled "$1" && die "resource '$1' is off (berth resource on $1)"
+  [ -n "$(class_of "$1")" ] && return 0
+  # a one-off device (a temporary one, not in the configuration)
+  case "$1" in emulator-[0-9]*|????????-????-????-????-????????????) return 0 ;; esac
+  die "resource '$1' is not configured in $RESOURCES (classes: $(echo $(classes))). See: berth setup, berth resource"
+}
+type_of() { # ios | android | generic
+  case "$1" in
+    emulator-[0-9]*) echo android ;;
+    ????????-????-????-????-????????????) echo ios ;;
+    *) echo generic ;;
+  esac
+}
+
+disposable() { # only a configured iOS simulator: berth erases it before and after each use
+  [ "$(type_of "$1")" = ios ] || return 1
+  local c; c=$(class_of "$1")
+  [ -n "$c" ] && case " $(value_of disposable) " in *" $c "*) return 0 ;; esac
+  return 1
+}
+wipe() { # only while holding the device lock
+  disposable "$1" || return 0
+  xcrun simctl shutdown "$1" >/dev/null 2>&1
+  xcrun simctl erase "$1" >/dev/null 2>&1 || warn "could not erase simulator $1"
+}
+
+resource_command() { # <before|after> <id>: your own command, from the resources file, with {id}
+  local c cmd
+  c=$(class_of "$2"); [ -n "$c" ] || return 0
+  cmd=$(value_of "$1.$c"); [ -n "$cmd" ] || return 0
+  /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || warn "command '$1.$c' failed for $2"
+}
+
+tidy() { # a shared resource goes back to its defaults; shut down if nobody is waiting
+  local c; c=$(class_of "$1")
+  [ -n "$c" ] || return 0
+  resource_command after "$1"
+  disposable "$1" && { wipe "$1"; return 0; }
+  case "$(type_of "$1")" in
+    android) waiting "q-$c" || waiting "dev-$1" || "$ADB" -s "$1" emu kill >/dev/null 2>&1 ;;
+    ios)
+      xcrun simctl ui "$1" appearance light >/dev/null 2>&1
+      xcrun simctl ui "$1" content_size large >/dev/null 2>&1
+      xcrun simctl status_bar "$1" clear >/dev/null 2>&1
+      waiting "q-$c" || waiting "dev-$1" || xcrun simctl shutdown "$1" >/dev/null 2>&1 ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------- locks and tickets
+
+slots_of() { # <build|run>: slot locks
+  local n=$BUILD_SLOTS i=2
+  [ "$1" = run ] && n=$RUN_SLOTS
+  echo "$1"
+  while [ $i -le "$n" ]; do echo "$1.$i"; i=$((i + 1)); done
+}
+
+# flock on an already open descriptor: 6 = try without waiting, 8 = release
+flock_fd() { perl -e 'open(my $f, ">&=", $ARGV[0]+0) or die "berth: descriptor: $!\n"; exit(flock($f, $ARGV[1]+0) ? 0 : 1)' "$1" "$2"; }
+busy() { [ -e "$STATE/$1.lock" ] && ! (exec 6>>"$STATE/$1.lock"; flock_fd 6 6); }
+
+# ticket: a file holding the owner's name; empty = already served or abandoned.
+# The first live ticket of a queue is next in line (arrival order).
+# macOS reuses process numbers: it only counts if the pid is still a berth process
+alive() {
+  [ -s "$1" ] || return 1
+  case "$(ps -p "${1##*.}" -o command= 2>/dev/null)" in *berth-core.sh*) return 0 ;; esac
+  return 1
+}
+first_in_line() { # <queue> <my ticket> [flex]: "flex" skips those that only take the first resource (.only mark)
+  local t
+  for t in "$STATE/$1".ticket.*; do
+    [ "${3:-}" = flex ] && [ -e "$STATE/$1.only.${t##*.}" ] && continue
+    alive "$t" && { [ "$t" = "$2" ]; return; }
+  done
+  return 0
+}
+waiting() { # is anyone alive in this queue?
+  local t
+  for t in "$STATE/$1".ticket.*; do
+    alive "$t" && return 0
+  done
+  return 1
+}
+try_lock() { # <descriptor> <locks...>: take the first free one and leave it in TAKEN
+  local fd=$1 l; shift
+  for l in "$@"; do
+    eval "exec $fd>>\"\$STATE/\$l.lock\""
+    flock_fd "$fd" 6 && { TAKEN=$l; return 0; }
+  done
+  return 1
+}
+now() { echo "${BERTH_URGENT:+0}$(perl -MTime::HiRes=time -e 'printf "%017.6f", time')"; }
+arrival="" # time of the request: it counts for all its locks, so waiting for one does not lose the place in others
+# take <descriptor> <queue> <locks that serve...>: wait for the turn
+take() {
+  local fd=$1 q=$2 when ticket told=""; shift 2
+  # the leading zero sorts an urgent ticket ahead without changing the time the dashboard reads
+  when=${BERTH_TICKET:-${arrival:-$(now)}}
+  ticket="$STATE/$q.ticket.$when.$$"
+  rm -f "$STATE/$q.only.$$" # leftover of an older process with the same number
+  [ $# -eq 1 ] && : > "$STATE/$q.only.$$" # marked before the ticket appears
+  echo "$OWNER" > "$ticket"
+  while :; do
+    if first_in_line "$q" "$ticket"; then try_lock "$fd" "$@" && break
+    # someone who only takes the first one does not hold the other resources back from those behind
+    elif [ $# -gt 1 ] && first_in_line "$q" "$ticket" flex; then try_lock "$fd" "${@:2}" && break
+    fi
+    [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
+    sleep "$POLL"
+  done
+  : > "$ticket"
+  rm -f "$STATE/$q.only.$$"
+  echo "$OWNER pid=$$ since=$(date '+%T')" > "$STATE/$TAKEN.owner"
+}
+# release <descriptor> <lock>: releases even if a child process still has the descriptor open
+release() {
+  rm -f "$STATE/$2.owner"
+  flock_fd "$1" 8
+}
+
+xcode_compiling() { # is the user's own Xcode compiling?
+  ps -axo pid=,ppid=,comm= | awk '{p=$1; pp[p]=$2; $1=""; $2=""; c[p]=$0}
+    END { for (p in c) { if (c[p] !~ /\/(swift-frontend|clang)$/) continue
+            a=pp[p]; n=0
+            while (a>1 && n++<10) { if (c[a] ~ /\/Contents\/MacOS\/Xcode$/) exit 0; a=pp[a] } }
+          exit 1 }'
+}
+wait_for_xcode() {
+  [ "$WAIT_FOR_XCODE" = 1 ] || return 0
+  local i=0
+  while xcode_compiling && [ $i -lt 60 ]; do [ $i -eq 0 ] && warn "Xcode is compiling; waiting up to 10 min"; sleep 10; i=$((i + 1)); done
+}
+
+# ---------------------------------------------------------------- tool rules
+
+field() { sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//'; } # <file> <key>
+
+rule_files() { # rules in force: yours replace the packaged ones with the same name
+  local f n off
+  off=" $(cfg BERTH_DISABLED_RULES disabled_rules "") "
+  for f in "$CONF"/rules/*.conf "$DIR"/../share/rules/*.conf; do
+    [ -f "$f" ] || continue
+    n=${f##*/}; n=${n%.conf}
+    case "$off" in *" $n "*) continue ;; esac
+    case "$f" in "$DIR"/*) [ -f "$CONF/rules/$n.conf" ] && continue ;; esac
+    echo "$f"
+  done
+}
+
+has_word() { # <word> <arguments...>
+  local a=$1 x; shift
+  for x in "$@"; do [ "$x" = "$a" ] && return 0; done
+  return 1
+}
+has_flag() { # <flag> <arguments...>: "-j", "-j4" and "--jobs=4" count
+  local f=$1 x; shift
+  for x in "$@"; do
+    case "$x" in "$f"|"$f="*|"$f:"*) return 0 ;; esac
+    case "$f" in -[A-Za-z]) case "$x" in "$f"[0-9]*) return 0 ;; esac ;; esac
+  done
+  return 1
+}
+
+# Picks the rule of a command: RULE (by program name; one that names an action beats the general one) and
+# DETECTED (a rule that also applies to a script, by the command text or the files in the folder).
+pick_rule() { # <lane> <program> <arguments...>
+  local lane=$1 prog=$2 f a list actions general="" word file; shift 2
+  RULE="" DETECTED=""
+  list=$(rule_files) # before set -f: the list needs globbing
+  set -f
+  while IFS= read -r f; do
+    case " $(field "$f" programs) " in
+      *" $prog "*)
+        actions=$(field "$f" actions)
+        if [ -z "$actions" ]; then [ -n "$general" ] || general=$f
+        elif [ -z "$RULE" ]; then for a in $actions; do has_word "$a" "$@" && { RULE=$f; break; }; done
+        fi ;;
+    esac
+  done <<<"$list"
+  [ -n "$RULE" ] || RULE=$general
+  if [ -z "$RULE" ]; then
+    while IFS= read -r f; do
+      word=$(field "$f" detect_word)
+      [ -n "$word" ] && [ "$(field "$f" lane)" = "$lane" ] || continue
+      case "$prog $*" in *"$word"*) DETECTED=$f ;; esac
+      for file in $(field "$f" detect_files); do [ -f "$file" ] && DETECTED=$f; done
+      [ -n "$DETECTED" ] && break
+    done <<<"$list"
+  fi
+  set +f
+}
+
+# Apple silicon: for a generic simulator destination Xcode also builds x86_64, which nobody runs.
+# Leaves archives, physical devices and callers that already pass ARCHS= alone.
+only_arm64() {
+  [ "$(uname -m)" = arm64 ] || return 1
+  local generic=1 previous="" x
+  for x in "$@"; do
+    case "$x" in
+      ARCHS=*|archive|-exportArchive) return 1 ;;
+      generic/platform=*Simulator*) generic=0 ;;
+      iphonesimulator*) [ "$previous" = -sdk ] && generic=0 ;;
+    esac
+    previous=$x
+  done
+  return $generic
+}
+
+# ---------------------------------------------------------------- build and run
+
+run_job() { # <build|run> [--sim x] -- command
+  local lane=$1; shift
+  local device="" class="" locks="" reserved="" folder_locks="" prog rule allowed reason pattern x previous t fd r
+  if [ "${1:-}" = --sim ]; then
+    class=$2; shift 2
+    check_resource "$class"
+  fi
+  [ "${1:-}" = -- ] && shift
+  [ $# -gt 0 ] || die "missing command"
+  case "${BERTH_TICKET:-}" in *[!0-9.]*) die "BERTH_TICKET is the time of the previous ticket, digits and dot only" ;; esac
+  if [ "$lane" = build ]; then
+    [ -z "$class" ] || die "a build takes no resource (simulator): compile for a generic destination"
+    [ "${BERTH_NO_BUILD:-}" != 1 ] && [ ! -e "$STATE/active.$OWNER.run" ] || die "whoever holds a run slot or a resource cannot ask for a build (both would deadlock): release first"
+  fi
+
+  prog=${1##*/}
+  case "$prog" in npx|bunx) [ $# -gt 1 ] && prog=${2##*/} ;; esac
+  pick_rule "$lane" "$prog" "$@"
+  rule=${RULE:-$DETECTED}
+
+  if [ -n "$rule" ]; then
+    reason=$(field "$rule" reason)
+    [ "$(field "$rule" forbidden)" = 1 ] && die "${reason:-command refused by rule ${rule##*/}}"
+    pattern=$(field "$rule" forbid_pattern)
+    if [ -n "$pattern" ]; then
+      case "$*" in $pattern) die "$(field "$rule" forbid_reason)" ;; esac
+    fi
+    allowed=$(field "$rule" lane)
+    [ -z "$allowed" ] || [ "$allowed" = "$lane" ] || die "${reason:-that command belongs in the $allowed lane}"
+
+    # core limit: a command-line option and/or environment variables
+    x=$(field "$rule" jobs)
+    if [ -n "$x" ] && [ -n "$RULE" ]; then
+      local present="" f
+      for f in $(field "$rule" jobs_present); do has_flag "$f" "$@" && present=1; done
+      if [ -z "$present" ]; then
+        x=${x//\{jobs\}/$JOBS}
+        if [ "$(field "$rule" jobs_position)" = after_action ]; then
+          local args=() added=""
+          for t in "$@"; do
+            args+=("$t")
+            [ -z "$added" ] && case " $(field "$rule" actions) " in *" $t "*) args+=($x); added=1 ;; esac
+          done
+          set -- "${args[@]}"
+        else
+          set -- "$@" $x
+        fi
+      fi
+    fi
+    while IFS= read -r x; do # env=NAME=value (appended to whatever is there)
+      [ -n "$x" ] || continue
+      t=${x%%=*}; x=${x#*=}
+      case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
+      x=${x//\{jobs\}/$JOBS}
+      export "$t=${!t:+${!t} }$x"
+    done <<END
+$(sed -n 's/^env[[:space:]]*=[[:space:]]*//p' "$rule")
+END
+    [ "$(field "$rule" tweak)" = xcode_arm64 ] && only_arm64 "$@" && set -- "$@" ARCHS=arm64
+  fi
+
+  # whoever already reserved the resource uses their own reservation
+  [ "$lane" = run ] && [ -e "$STATE/active.$OWNER.run" ] && reserved=1
+
+  # Folder and tool locks come before the resource: waiting for one does not hold a device idle.
+  arrival=${BERTH_TICKET:-$(now)}
+  if [ -z "$reserved" ]; then
+    previous=""
+    for x in "$@"; do
+      for t in $LOCK_OPTIONS; do
+        # with {udid} in the path each resource has its own folder, and the resource lock already separates them
+        [ "$previous" = "$t" ] && case "$x" in *'{udid}'*|*'{id}'*) ;; *) folder_locks="$folder_locks dir-$(printf %s "${x%/}" | cksum | cut -d' ' -f1)" ;; esac
+      done
+      previous=$x
+    done
+    [ -n "$rule" ] && x=$(field "$rule" exclusive) && [ -n "$x" ] && folder_locks="$folder_locks tool-$x"
+    # always in the same order, so two requests never wait on each other
+    folder_locks=$(printf '%s\n' $folder_locks | sort -u | head -3)
+    fd=5
+    for t in $folder_locks; do take $fd "$t" "$t"; fd=$((fd - 1)); done
+  fi
+
+  if [ -n "$class" ]; then
+    locks=$(locks_for "$class")
+    if [ -n "$reserved" ]; then
+      device=$(resolve "$class"); r=$(cat "$STATE/active.$OWNER.run" 2>/dev/null)
+      case " $(echo $locks) " in *" dev-$r "*) device=$r ;; esac
+    else
+      # without {udid} in the command there may be a fixed id inside it: stick to the first resource
+      case "$*" in *'{udid}'*|*'{id}'*) ;; *) locks=${locks%%$'\n'*} ;; esac
+      take 8 "$(queue_for "$class")" $locks
+      device=${TAKEN#dev-}
+      wipe "$device"
+      resource_command before "$device"
+    fi
+    local args=()
+    for x in "$@"; do x=${x//\{udid\}/$device}; args+=("${x//\{id\}/$device}"); done
+    set -- "${args[@]}"
+    export BERTH_UDID=$device BERTH_ID=$device
+  fi
+  local slot=""
+  if [ -z "$reserved" ]; then
+    take 9 "$lane" $(slots_of "$lane")
+    slot=$TAKEN
+  fi
+  [ "$lane" = build ] && wait_for_xcode
+  disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
+  [ "$lane" = run ] && export BERTH_NO_BUILD=1
+
+  # short summary for the dashboard history
+  local what=$prog start job timer rc
+  for x in build build-for-testing test-without-building docbuild archive test; do has_word "$x" "$@" && { what="$prog $x"; break; }; done
+  start=$(date +%s)
+  set -m
+  nice -n 10 "$@" 5>&- &
+  job=$!
+  ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
+  timer=$!
+  set +m
+  trap 'kill -TERM -- -$job 2>/dev/null' INT TERM HUP
+  wait $job; rc=$?
+  kill -- -$timer 2>/dev/null
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$(($(date +%s) - start))" "$rc" "$what" >> "$STATE/history.tsv"
+  if [ -z "$reserved" ]; then
+    [ -n "$device" ] && tidy "$device"
+    release 9 "$slot"
+    fd=5
+    for t in $folder_locks; do release $fd "$t"; fd=$((fd - 1)); done
+    [ -n "$device" ] && release 8 "dev-$device"
+  fi
+  exit $rc
+}
+
+# ---------------------------------------------------------------- reservations
+
+# guardian process: holds the slot while the "active" mark exists (and the watched pid lives)
+_hold() { # <lane> <watched pid|0> <minutes> [resource]
+  local lane=$1 watched=$2 minutes=$3 target=${4:-} device="" locks slot
+  active="$STATE/active.$OWNER.$lane"
+  if [ -n "$target" ]; then
+    locks=$(locks_for "$target")
+    take 8 "$(queue_for "$target")" $locks
+    device=${TAKEN#dev-}
+    wipe "$device"
+    resource_command before "$device"
+  fi
+  take 9 "$lane" $(slots_of "$lane")
+  slot=$TAKEN
+  [ "$lane" = build ] && wait_for_xcode
+  echo "$device" > "$active.tmp" && mv "$active.tmp" "$active"
+  while [ -n "$(find "$active" -mmin -"$minutes" 2>/dev/null)" ]; do
+    [ "$watched" = 0 ] || kill -0 "$watched" 2>/dev/null || break
+    sleep "$POLL"
+  done
+  rm -f "$active"
+  [ -n "$device" ] && tidy "$device"
+  release 9 "$slot"
+  [ -n "$device" ] && release 8 "dev-$device"
+}
+
+hold_reservation() { # <lane> <watched pid|0> <minutes> [resource]: returns once the slot belongs to this owner
+  local active="$STATE/active.$OWNER.$1" g
+  [ -e "$active" ] && { touch "$active"; return 0; }
+  BERTH_OWNER=$OWNER nohup "$SELF" _hold "$@" </dev/null >"$STATE/guardian.$OWNER.$1.log" 2>&1 &
+  g=$!
+  trap "kill $g 2>/dev/null; exit 130" INT TERM HUP
+  while [ ! -e "$active" ]; do
+    kill -0 $g 2>/dev/null || die "the guardian exited: $(tail -2 "$STATE/guardian.$OWNER.$1.log")"
+    sleep 0.2
+  done
+  trap - INT TERM HUP
+}
+
+# ---------------------------------------------------------------- status
+
+show() { # <label> <lock> [waiting queue]
+  local t q=${3:-$2}
+  if busy "$2"; then echo "$1: $(cat "$STATE/$2.owner" 2>/dev/null)"; else echo "$1: free"; fi
+  for t in "$STATE/$q".ticket.*; do
+    alive "$t" && echo "   waiting: $(cat "$t")"
+  done
+}
+status() {
+  local n c id i lane l t
+  for lane in build run; do
+    i=1
+    for n in $(slots_of $lane); do
+      if [ $i = 1 ]; then show "$n" "$n"; else show "$n" "$n" "$n.no-queue"; fi
+      i=$((i + 1))
+    done
+  done
+  for c in $(classes); do
+    i=1
+    for id in $(all_ids "$c"); do
+      n=$c; [ $i -gt 1 ] && n="$c#$i"
+      if is_disabled "$id"; then echo "$n: off"
+      elif [ "$id" = "$(first_id "$c")" ]; then show "$n" "dev-$id" "q-$c"
+      else show "$n" "dev-$id"
+      fi
+      i=$((i + 1))
+    done
+  done
+  for l in "$STATE"/tool-*.lock; do [ -e "$l" ] && { t=${l##*/}; t=${t%.lock}; show "${t#tool-} (one at a time)" "$t"; }; done
+  for l in "$STATE"/dir-*.lock; do # whoever waits for a folder does not show up in slots or resources yet
+    t=${l##*/}; t=${t%.lock}
+    waiting "$t" && show "output folder in use" "$t"
+  done
+  python3 -I -c 'import json,sys; [print("ALERT:", a) for a in json.load(open(sys.argv[1]))["alerts"]]' "$STATE/watchdog.json" 2>/dev/null
+  if disk_at_risk; then echo "free disk: $(disk_free) GB  << AT RISK: below $DISK_RISK GB"
+  else echo "free disk: $(disk_free) GB (at risk below $DISK_RISK GB)"
+  fi
+}
+
+start_watchdog() { # only one watchdog: if there is already one, the new one leaves at once
+  [ "${BERTH_WATCHDOG:-1}" = 0 ] && return 0
+  nohup python3 -I -B "$DIR/watchdog.py" </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 7>&- 8>&- 9>&- &
+}
+
+# ---------------------------------------------------------------- entry point
+
+prepare() { load; prepare_state; }
+# the name becomes part of file names and of the "owner pid=N" line: no slash or space
+owner_name() { printf '%s' "$1" | tr '/[:space:]' '-'; }
+OWNER=$(owner_name "${BERTH_OWNER:-$(basename "$PWD")-$PPID}")
+python() { local script=$1; shift; exec python3 -I -B "$DIR/$script" "$@"; }
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  build|run)
+    machine="" class=""
+    while :; do
+      case "${1:-}" in
+        --on) machine=${2:?name the machine (berth remote list)}; shift 2 ;;
+        --sim|--resource) class=${2:?name the class or id of the resource}; shift 2 ;;
+        *) break ;;
+      esac
+    done
+    prepare
+    if [ -n "$machine" ]; then
+      . "$DIR/remote.sh"; remote_job "$cmd" "$machine" ${class:+--sim "$class"} "$@"
+    else
+      start_watchdog; run_job "$cmd" ${class:+--sim "$class"} "$@"
+    fi ;;
+  reserve)
+    prepare; start_watchdog
+    class=${1:?name the resource class}; OWNER=$(owner_name "${2:?give your name}")
+    check_resource "$class"
+    number minutes "${3:-15}" 1 15
+    hold_reservation run 0 "${3:-15}" "$class"; id=$(cat "$STATE/active.$OWNER.run")
+    if [ "$(type_of "$id")" = android ]; then
+      avd=$(value_of "avd.$id")
+      [ -n "$avd" ] && warn "start it with: ${ANDROID_HOME:-$HOME/Library/Android/sdk}/emulator/emulator -avd $avd -port ${id#emulator-}"
+    fi
+    echo "$id" ;;
+  renew) prepare; OWNER=$(owner_name "${1:?give the name}"); for f in "$STATE/active.$OWNER".*; do [ -e "$f" ] && touch "$f"; done ;;
+  release) prepare; OWNER=$(owner_name "${1:?give the name}"); rm -f "$STATE/active.$OWNER.run" "$STATE/active.$OWNER.build" ;;
+  status)
+    prepare
+    if [ "${1:-}" = --on ]; then . "$DIR/remote.sh"; remote_status "${2:?name the machine}"; else status; fi ;;
+  remote) prepare; . "$DIR/remote.sh"; remote_command "$@" ;;
+  setup) load; python prepare.py "$@" ;;
+  config|resource|rule) TOLERATE=1; load; python manage.py "$cmd" "$@" ;;
+  dashboard) prepare; python dashboard.py "$@" ;;
+  cleanup) prepare; python cleanup.py "$@" ;;
+  init) python claude_code.py init "$@" ;;
+  hook) python claude_code.py hook "$@" ;; # runs on every shell command: no configuration loading here
+  instructions) exec cat "$DIR/../share/CLAUDE.snippet.md" ;;
+  version|--version) echo "berth $VERSION" ;;
+  _hold) prepare; _hold "$@" ;;
+  ''|help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

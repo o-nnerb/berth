@@ -1,0 +1,11 @@
+#!/bin/bash
+# The `berth` command. A brew install leaves it as a symlink: follow the links to the real file and
+# call the core by its real path, because the watchdog and dashboard recognize processes by name.
+f=${BASH_SOURCE[0]}
+while [ -L "$f" ]; do
+  d=$(cd -P "$(dirname "$f")" && pwd)
+  f=$(readlink "$f")
+  case "$f" in /*) ;; *) f=$d/$f ;; esac
+done
+root=$(cd -P "$(dirname "$f")/.." && pwd)
+exec "$root/lib/berth-core.sh" "$@"

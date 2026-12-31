@@ -1,0 +1,53 @@
+"""Writing the configuration files: only the requested lines change, comments stay."""
+import os
+
+from common import RESOURCES, config_file, pairs
+
+RESOURCES_HEADER = """# Shared resources. One class per line, items separated by spaces:
+#   iphone=UDID1 UDID2          iOS simulators
+#   android=emulator-5554       Android emulators (the AVD of each in avd.emulator-5554=Name)
+#   port=3000 3001              anything else: ports, databases, environments
+#   before.port=...  after.port=...   your own command before and after each use, with {id}
+#   disabled=...                items that stay listed but are not used
+#   disposable=...              iOS simulator classes that berth ERASES before and after each use
+"""
+
+
+def write_text(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def change(path, changes, header=''):
+    """changes: key -> value; None or '' removes the line."""
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = header.splitlines()
+    out, done = [], set()
+    for line in lines:
+        k = line.split('=', 1)[0].strip() if '=' in line and not line.lstrip().startswith('#') else None
+        if k not in changes:
+            out.append(line)
+        elif k not in done:
+            if changes[k]:
+                out.append(f'{k}={changes[k]}')
+            done.add(k)
+    out += [f'{k}={v}' for k, v in changes.items() if k not in done and v]
+    write_text(path, '\n'.join(out) + '\n')
+
+
+def change_config(changes):
+    change(config_file(), changes, '# Berth configuration (berth config shows what is in effect).\n')
+
+
+def change_resources(changes):
+    change(RESOURCES, changes, RESOURCES_HEADER)
+
+
+def resource_values():
+    return pairs(RESOURCES)

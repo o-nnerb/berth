@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Queue watchdog. It only fixes what is safe (orphan ticket, owner note or mark; a slot held by
+leftovers) and reports the rest. It never kills a process.
+
+With cleanup=1 in the configuration it calls cleanup.py when the disk reaches the risk limit.
+
+  watchdog.py          stays in the background while there is activity (one per state folder)
+  watchdog.py --once   check now and print
+"""
+import fcntl, json, os, re, subprocess, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common
+from common import CORE, STATE, read
+
+INTERVAL = float(os.environ.get('BERTH_WATCHDOG_SEC', 30))
+MAX_WAIT = float(os.environ.get('BERTH_WATCHDOG_WAIT', 60))  # free slot with someone waiting longer than this
+STALLED = {'build': 600, 'run': 900}  # job using no CPU
+MAX_IDLE = 1800  # exits after this long with nobody queued
+TOOLS = {'xcodebuild', 'swift-build', 'swift-test', 'swift-frontend', 'clang', 'xctest', 'cargo', 'rustc',
+         'mvn', 'node', 'go', 'dotnet', 'cmake', 'make', 'ninja'}
+
+seen = {}  # key -> consecutive rounds in which the condition showed up
+stalled_since = {}
+notified = {}  # key -> when
+
+
+def remove(p):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def log(text):
+    with open(os.path.join(STATE, 'watchdog.log'), 'a') as f:
+        f.write(f"{time.strftime('%F %T')} {text}\n")
+
+
+def seconds(etime):
+    days, _, rest = etime.rpartition('-')
+    t = 0
+    for p in rest.split(':'):
+        t = t * 60 + int(p)
+    return t + int(days or 0) * 86400
+
+
+def processes():
+    # only this user's own: each user has a queue of their own
+    out = subprocess.run(['ps', '-xo', 'pid=,ppid=,stat=,%cpu=,etime=,command='], capture_output=True, text=True).stdout
+    procs, children = {}, {}
+    for line in out.splitlines():
+        c = line.split(None, 5)
+        if len(c) < 6:
+            continue
+        pid, ppid = int(c[0]), int(c[1])
+        procs[pid] = {'ppid': ppid, 'stat': c[2], 'cpu': float(c[3].replace(',', '.')), 'age': seconds(c[4]), 'cmd': c[5]}
+        children.setdefault(ppid, []).append(pid)
+    return procs, children
+
+
+def tree(root, children):
+    todo, found = [root], []
+    while todo:
+        p = todo.pop()
+        found.append(p)
+        todo += children.get(p, [])
+    return found
+
+
+def name_of(cmd):
+    return os.path.basename(cmd.split(' ', 1)[0])
+
+
+def is_tool(cmd):
+    return name_of(cmd) in TOOLS or 'GradleWrapperMain' in cmd
+
+
+def is_berth(pid, procs):
+    return pid in procs and CORE in procs[pid]['cmd']
+
+
+def device_cpu(ids, procs, children):
+    """CPU of tests and apps inside the job's simulators: they do not descend from the queue."""
+    total = 0.0
+    for p, d in procs.items():
+        for i in ids:
+            if i.startswith('emulator-'):
+                if name_of(d['cmd']).startswith('qemu') and f'-port {i[9:]}' in d['cmd']:
+                    total += d['cpu']
+            elif name_of(d['cmd']) == 'launchd_sim' and i in d['cmd']:
+                for child in tree(p, children):
+                    cmd = procs[child]['cmd'] if child in procs else ''
+                    if 'xctest' in cmd or '/Containers/Bundle/Application/' in cmd:
+                        total += procs[child]['cpu']
+    return total
+
+
+def locked(path):
+    try:
+        with open(path, 'a') as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+
+
+def queue_of(lock):
+    """The waiting queue that feeds a lock."""
+    if re.fullmatch(r'(build|run)\.\d+', lock):
+        return lock.split('.')[0]
+    if lock.startswith('dev-'):
+        for cls, ids in common.enabled().items():
+            if lock[4:] in ids:
+                return 'q-' + cls
+    return lock
+
+
+def label(lock):
+    if lock.startswith('dev-'):
+        for cls, ids in common.resources().items():
+            if lock[4:] in ids:
+                i = ids.index(lock[4:])
+                return f'{cls}#{i + 1}' if i else cls
+    if lock.startswith('q-'):
+        return lock[2:]
+    if lock.startswith('tool-'):
+        return lock[5:] + ' (one at a time)'
+    return 'same output folder' if lock.startswith('dir-') else lock
+
+
+def persists(key, condition, rounds=2):
+    seen[key] = seen.get(key, 0) + 1 if condition else 0
+    return seen[key] >= rounds
+
+
+def check():
+    """One pass: returns (alerts, there is activity, fixes)."""
+    now = time.time()
+    # tickets are listed before processes: a request born between the two reads would be missing from
+    # `procs`, be taken for dead and lose its turn
+    names = os.listdir(STATE)
+    procs, children = processes()
+    alerts, fixes = [], []
+
+    def alert(key, text, notify=True):
+        alerts.append({'key': key, 'text': text, 'notify': notify})
+
+    # 1. tickets of the dead, including a process number reused by another queue job
+    queued = {}
+    for n in sorted(names):
+        m = re.fullmatch(r'(.+?)\.ticket\.\d+\.\d+\.(\d+)', n)
+        if not m:
+            continue
+        p = os.path.join(STATE, n)
+        who = read(p)
+        if not who:
+            continue
+        pid = int(m.group(2))
+        try:
+            created = os.path.getmtime(p)
+        except OSError:
+            continue
+        reused = pid in procs and now - procs[pid]['age'] > created + 5
+        if not is_berth(pid, procs) or reused:
+            open(p, 'w').close()
+            fixes.append(f'emptied the orphan ticket of {who} ({m.group(1)})')
+            continue
+        queued.setdefault(m.group(1), []).append({'who': who, 'pid': pid, 'age': now - created})
+
+    locks = [n[:-5] for n in names if n.endswith('.lock') and n not in ('watchdog.lock', 'cleanup.lock')]
+    active = bool(queued)
+    for t in locks:
+        path, note = os.path.join(STATE, t + '.lock'), os.path.join(STATE, t + '.owner')
+        text = read(note)
+        held = locked(path)
+        who = text.split()[0] if text else ''
+        m = re.search(r'pid=(\d+)', text)
+        pid = int(m.group(1)) if m else 0
+        active = active or held
+
+        # 2. leftover owner note
+        if persists('note:' + t, bool(text) and not held):
+            remove(note)
+            fixes.append(f'removed a leftover owner note on {label(t)}')
+
+        # 3. slot held with no live queue process behind it
+        if persists('stuck:' + t, held and not is_berth(pid, procs)):
+            pids = subprocess.run(['lsof', '-t', path], capture_output=True, text=True).stdout.split()
+            holders = [i for p in pids if int(p) != os.getpid() for i in tree(int(p), children) if i in procs]
+            if any(is_tool(procs[i]['cmd']) for i in holders):
+                alert('orphan:' + t, f'{label(t)}: a job without its queue is still running (from {who or "?"}); the slot frees when it ends')
+            else:
+                # the new file starts unlocked; whoever held it keeps the old one, to no effect
+                remove(path)
+                remove(note)
+                left = ', '.join(sorted({name_of(procs[i]['cmd']) for i in holders})) or 'nobody identified'
+                fixes.append(f'freed {label(t)}, held by leftovers ({left})')
+                alert('freed:' + t, f'Freed slot {label(t)}, which was held by leftovers ({left})')
+
+        # 4. stalled job
+        lane = 'run' if t.startswith('run') else 'build' if t.startswith('build') else None
+        stalled = False
+        if lane and held and is_berth(pid, procs) and ' _hold ' not in procs[pid]['cmd'] + ' ':
+            ids = tree(pid, children)
+            cpu = sum(procs[i]['cpu'] for i in ids if i in procs)
+            if any('Gradle' in procs[i]['cmd'] for i in ids if i in procs):  # the daemon compiles, outside the tree
+                cpu += sum(p['cpu'] for p in procs.values() if 'GradleDaemon' in p['cmd'] or 'KotlinCompileDaemon' in p['cmd'])
+            mine = [o[4:] for o in locks if o.startswith('dev-') and f'pid={pid} ' in read(os.path.join(STATE, o + '.owner')) + ' ']
+            cpu += device_cpu(mine, procs, children)
+            stalled = cpu < 2
+        if stalled:
+            since = stalled_since.setdefault(t, now)
+            if now - since > STALLED[lane]:
+                alert('stalled:' + t, f'{t}: the job of {who} has used no CPU for {int((now - since) / 60)} min')
+        else:
+            stalled_since.pop(t, None)
+
+    # 5. free slot with people waiting (one alert per queue)
+    firsts = {'dev-' + ids[0] for ids in common.enabled().values() if ids}
+    told = set()
+    for t in sorted(set(locks) | {'build', 'run'} | firsts):
+        q = queue_of(t)
+        people = queued.get(q, [])
+        if q.startswith('q-') and t not in firsts:  # the second resource does not serve a command without {udid}
+            continue
+        free = bool(people) and people[0]['age'] > MAX_WAIT and not locked(os.path.join(STATE, t + '.lock'))
+        if persists('free:' + t, free) and q not in told:
+            told.add(q)
+            p = people[0]
+            suspended = ' (process suspended)' if 'T' in procs.get(p['pid'], {}).get('stat', '') else ''
+            alert('free:' + q, f"{label(q)} is free and {p['who']} has waited {int(p['age'] / 60)} min{suspended}: the queue may be stuck")
+
+    # 6. reservation mark without a guardian
+    live = set()
+    for n in os.listdir(STATE):
+        if n.endswith('.owner'):
+            c = read(os.path.join(STATE, n)).split()
+            if len(c) > 1 and c[1].startswith('pid=') and is_berth(int(c[1][4:]), procs):
+                live.add(c[0])
+    for n in names:
+        m = re.fullmatch(r'active\.(.+)\.(run|build)', n)
+        if m and persists('active:' + n, m.group(1) not in live):
+            remove(os.path.join(STATE, n))
+            fixes.append(f'removed the orphan reservation of {m.group(1)}')
+
+    # 7. outside the queue, and disk
+    inside = {i for p, d in procs.items() if CORE in d['cmd'] for i in tree(p, children)}
+    for pid, d in procs.items():
+        if name_of(d['cmd']) in ('xcodebuild', 'swift-build', 'swift-test') and pid not in inside and d['age'] > 60 \
+                and not any(x in d['cmd'] for x in ('-showBuildSettings', ' -list', '-resolvePackageDependencies')):
+            alert(f'outside:{pid}', f"{name_of(d['cmd'])} running outside the queue for {int(d['age'] / 60)} min", notify=False)
+    free_gb = common.disk_free_gb()
+    if free_gb < common.risk_gb():
+        alert('disk', f'Only {int(free_gb)} GB free on disk (risk limit: {common.risk_gb():g} GB)')
+
+    for c in fixes:
+        log('fix: ' + c)
+    return alerts, active, fixes
+
+
+last_cleanup = [0.0]
+
+
+def call_cleanup():
+    """Only with cleanup turned on by the user; at most once every 15 min."""
+    if common.config('BERTH_CLEANUP', 'cleanup', '0') != '1':
+        return False
+    if common.disk_free_gb() >= common.risk_gb() or time.time() - last_cleanup[0] < 900:
+        return False
+    last_cleanup[0] = time.time()
+    log('cleanup: the disk reached the risk limit')
+    with open(os.path.join(STATE, 'watchdog.log'), 'a') as out:
+        subprocess.Popen([sys.executable, '-I', '-B', os.path.join(common.LIB, 'cleanup.py'), '--delete'], stdout=out, stderr=out)
+    return True
+
+
+def publish(alerts, fixes):
+    now = time.time()
+    notify = common.config('BERTH_NOTIFY', 'notify', '1') == '1'
+    for a in alerts:
+        if a['key'] not in notified or now - notified[a['key']] > 1800:
+            notified[a['key']] = now
+            log('alert: ' + a['text'])
+            if notify and a['notify']:
+                subprocess.run(['osascript', '-e', 'on run argv', '-e',
+                                'display notification (item 1 of argv) with title "Berth"', '-e', 'end run', a['text']],
+                               capture_output=True)
+    previous = []
+    try:
+        previous = json.loads(read(os.path.join(STATE, 'watchdog.json')))['fixes']
+    except (ValueError, KeyError):
+        pass
+    tmp = os.path.join(STATE, 'watchdog.json.tmp')
+    with open(tmp, 'w') as f:
+        json.dump({'when': now, 'alerts': [a['text'] for a in alerts],
+                   'fixes': (previous + [f"{time.strftime('%H:%M')} {c}" for c in fixes])[-10:]}, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(STATE, 'watchdog.json'))
+
+
+def main():
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    if '--once' in sys.argv:
+        alerts, _, fixes = check()
+        print('\n'.join([a['text'] for a in alerts] + fixes) or 'nothing wrong')
+        return
+    single = open(os.path.join(STATE, 'watchdog.lock'), 'a')
+    try:
+        fcntl.flock(single, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # there is one already
+    try:
+        os.setsid()  # survives the cancellation of the command that started it
+    except OSError:
+        pass
+    idle_since = time.time()
+    while True:
+        try:
+            alerts, active, fixes = check()
+            publish(alerts, fixes)
+            call_cleanup()
+        except FileNotFoundError:
+            if not os.path.isdir(STATE):  # the state is gone: nothing to watch
+                return
+            active = True
+        except Exception as e:  # one failed read does not bring the watchdog down
+            log(f'watchdog error: {type(e).__name__}: {e}')
+            active = True
+        if active:
+            idle_since = time.time()
+        elif time.time() - idle_since > MAX_IDLE:
+            return
+        time.sleep(INTERVAL)
+
+
+if __name__ == '__main__':
+    main()
