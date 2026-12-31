@@ -3,7 +3,7 @@ class Berth < Formula
   homepage "https://github.com/o-nnerb/berth"
   # The code comes from the tap itself: tapping already brings what will be installed.
   url "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
-  version "1.0.0"
+  version "1.0.1"
 
   depends_on xcode: ["26.0", :build]
   depends_on :macos
