@@ -145,6 +145,7 @@ class Setup(Sandbox):
         log = self.get('fakes/xcrun.log')
         for name in ('berth-iphone-1', 'berth-iphone-2', 'berth-ipad-1', 'berth-duo-1'):
             self.assertIn(f'simctl create {name} ', log)
+        self.assertIn('simctl create berth-ipad-1 t.air11 ', log)  # the newest Air, although M2 is listed after it
         self.never_deletes()
 
     def test_disposable_never_adopts_your_simulator(self):

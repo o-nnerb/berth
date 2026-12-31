@@ -36,16 +36,17 @@ def family(kind):
 
 
 def preferred(kinds, fam):
-    """The model to create: newest iPhone N Pro, iPad Air 11, iPhone Duo; otherwise the last of the family."""
+    """The model to create: newest iPhone N Pro, iPad Air 11 (highest M chip), iPhone Duo; otherwise the last of the family."""
     same = [t for t in kinds if family(t) == fam]
     if fam == 'iphone':
         pro = [(int(m.group(1)), t) for t in same if (m := re.fullmatch(r'iPhone (\d+) Pro', t['name']))]
         if pro:
             return max(pro, key=lambda x: x[0])[1]
     if fam == 'ipad':
-        air = [t for t in same if t['name'].startswith('iPad Air 11')]
+        # by chip number: simctl does not promise an order (Xcode 27 lists the newest first)
+        air = [(int(m.group(1)), t) for t in same if (m := re.fullmatch(r'iPad Air 11-inch \(M(\d+)\)', t['name']))]
         if air:
-            return air[-1]
+            return max(air, key=lambda x: x[0])[1]
     return same[-1] if same else None
 
 

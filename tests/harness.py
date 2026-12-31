@@ -156,7 +156,8 @@ def simctl_json(devices_=()):
     def kind(ident, name, family):
         return {'identifier': ident, 'name': name, 'productFamily': family}
     kinds = [kind('t.17pro', 'iPhone 17 Pro', 'iPhone'), kind('t.18pro', 'iPhone 18 Pro', 'iPhone'),
-             kind('t.duo', 'iPhone Duo', 'iPhone'), kind('t.air11', 'iPad Air 11-inch (M4)', 'iPad')]
+             kind('t.duo', 'iPhone Duo', 'iPhone'), kind('t.air11', 'iPad Air 11-inch (M4)', 'iPad'),
+             kind('t.air11m2', 'iPad Air 11-inch (M2)', 'iPad')]
 
     def rt(version, supported):
         return {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-' + version.replace('.', '-'), 'version': version,
