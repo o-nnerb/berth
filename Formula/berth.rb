@@ -6,8 +6,11 @@ class Berth < Formula
   version "1.0.0"
 
   depends_on xcode: ["26.0", :build]
-  depends_on macos: :tahoe
   depends_on :macos
+
+  on_macos do
+    depends_on macos: :tahoe
+  end
 
   def install
     libexec.install "bin", "lib", "share"
