@@ -645,8 +645,9 @@ END
     done
   fi
   set -m
-  BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" 5>&- &
+  BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
   job=$!
+  echo "$job" > "$STATE/job.$$" # its process group: still there if berth is killed
   ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job; wait_group $job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
   timer=$!
   set +m
@@ -660,6 +661,7 @@ END
     [ "$rc" != 0 ] || rc=${cancelled:-$over}
   fi
   kill -- -$timer 2>/dev/null
+  rm -f "$STATE/job.$$"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$(($(date +%s) - start))" "$rc" "$what" >> "$STATE/history.tsv"
   if [ -z "$reserved" ]; then
     [ -z "$device" ] || above "dev-$device" || tidy "$device"
@@ -688,11 +690,16 @@ reservation_alive() { # <mark>: it is there and its guardian lives (no .guard: m
   case "$(ps -ww -p "$g" -o command= 2>/dev/null)" in *berth-core.sh*) return 0 ;; esac
   return 1
 }
+job_alive() { # <berth pid>: what it started is still running, even if berth itself is gone
+  local g
+  g=$(cat "$STATE/job.$1" 2>/dev/null)
+  [ -n "$g" ] && kill -0 -- "-$g" 2>/dev/null
+}
 being_used() { # <held id>: is a job of this owner running on it?
   local f
   for f in "$STATE/user.$OWNER".*; do
     case "${f#"$STATE/user.$OWNER."}" in ''|*[!0-9]*) continue ;; esac
-    if alive "$f"; then [ "$(cat "$f" 2>/dev/null)" = "$1" ] && return 0; else rm -f "$f"; fi
+    if alive "$f" || job_alive "${f##*.}"; then [ "$(cat "$f" 2>/dev/null)" = "$1" ] && return 0; else rm -f "$f"; fi
   done
   return 1
 }

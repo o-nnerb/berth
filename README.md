@@ -106,6 +106,8 @@ berth run --resource port -- sh -c 'PORT={id} npm run e2e'
 
 Variables: `BERTH_OWNER` (who is asking), `BERTH_URGENT=1` (jumps ahead of those waiting, without stopping running jobs), `BERTH_TICKET` (redoes a cancelled request without losing its place). The command receives `BERTH_JOBS`, `BERTH_UDID` and `BERTH_ID`.
 
+If berth itself is killed (`kill -9`), the job it started keeps the slot, the device and the folder until it ends; the watchdog reports it instead of freeing them.
+
 A job may call berth again (a script that calls `berth build`, a Gradle that starts another one). The inner request uses what the job already holds: its slot, its device, its tool and folder locks. Anything it does not hold, it takes only if free; where waiting could deadlock, it is refused instead. That includes a second device of another class, and a `reserve` with no slot left. Between projects, a request that would wait for a project that is already waiting for yours is refused.
 
 A `run` by the owner of a reservation uses it, and only for the resource it holds: asking for another class is refused until the reservation is released. While such a job runs, the reservation does not expire or go to someone else, even if released.
