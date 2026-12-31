@@ -109,8 +109,8 @@ load() {
   number jobs "$(cfg BERTH_JOBS jobs "$j")" 1 "$j"; JOBS=$NUM
   number timeout_min "$(cfg BERTH_TIMEOUT_MIN timeout_min 60)" 1 60; TIMEOUT_MIN=$NUM
   number disk_risk_gb "$(cfg BERTH_DISK_RISK_GB disk_risk_gb 20)" 0 20; DISK_RISK=$NUM
-  LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options -derivedDataPath)
-  WAIT_FOR_XCODE=$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)
+  LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options "") # empty: what the rules say
+  WAIT_FOR_IDE=$(cfg BERTH_WAIT_FOR_IDE wait_for_ide "$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)") # xcode: the old name
   POLL=${BERTH_POLL:-2}
   STATE=${BERTH_STATE:-/tmp/berth-$(id -u)}
   export BERTH_STATE=$STATE BERTH_RESOURCES=$RESOURCES BERTH_CONFIG=$CONF BERTH_JOBS=$JOBS
@@ -296,6 +296,10 @@ rule_values() { # <field>: its value in every rule in force, one per line
   done <<<"$(definitions rules disabled_rules BERTH_DISABLED_RULES)"
 }
 rule_words() { echo $(rule_values "$1" | tr ' ' '\n' | sort -u); }
+every_rule_words() { # <field>: from all rules, off ones too: what protects a folder stays
+  local f
+  echo $(while IFS= read -r f; do field "$f" "$1"; done <<<"$(definitions rules none BERTH_NO_SUCH_SETTING)" | tr ' ' '\n' | sort -u)
+}
 
 ide_compiling() { # is one of the rules' compilers running under an IDE of theirs (yours, outside the queue)?
   local ide compilers
@@ -308,8 +312,8 @@ ide_compiling() { # is one of the rules' compilers running under an IDE of their
             while (a>1 && k++<10) { if (c[a] ~ ide) exit 0; a=pp[a] } }
           exit 1 }'
 }
-wait_for_xcode() {
-  [ "$WAIT_FOR_XCODE" = 1 ] || return 0
+wait_for_ide() {
+  [ "$WAIT_FOR_IDE" = 1 ] || return 0
   local i=0
   while ide_compiling && [ $i -lt 60 ]; do [ $i -eq 0 ] && warn "your IDE is compiling; waiting up to 10 min"; sleep 10; i=$((i + 1)); done
 }
@@ -375,20 +379,30 @@ pick_rule() { # <lane> <program> <arguments...>
   set +f
 }
 
-# Apple silicon: for a generic simulator destination Xcode also builds x86_64, which nobody runs.
-# Leaves archives, physical devices and callers that already pass ARCHS= alone.
-only_arm64() {
-  [ "$(uname -m)" = arm64 ] || return 1
-  local generic=1 previous="" x
+# A rule may `append` words to the command: on one architecture, when an argument matches `append_when`
+# (`first+second` for two in a row) and none matches `append_unless`.
+should_append() { # <rule> <arguments...>
+  local rule=$1 arch when unless p x previous="" hit=""
+  shift
+  [ -n "$(field "$rule" append)" ] || return 1
+  arch=$(field "$rule" append_arch)
+  [ -z "$arch" ] || [ "$(uname -m)" = "$arch" ] || return 1
+  read -ra when <<<"$(field "$rule" append_when)"
+  read -ra unless <<<"$(field "$rule" append_unless)"
+  [ ${#when[@]} -gt 0 ] || hit=1
   for x in "$@"; do
-    case "$x" in
-      ARCHS=*|archive|-exportArchive) return 1 ;;
-      generic/platform=*Simulator*) generic=0 ;;
-      iphonesimulator*) [ "$previous" = -sdk ] && generic=0 ;;
-    esac
+    for p in ${unless[@]+"${unless[@]}"}; do
+      case "$x" in $p) return 1 ;; esac
+    done
+    for p in ${when[@]+"${when[@]}"}; do
+      case "$p" in
+        *+*) case "$previous" in ${p%%+*}) case "$x" in ${p#*+}) hit=1 ;; esac ;; esac ;;
+        *) case "$x" in $p) hit=1 ;; esac ;;
+      esac
+    done
     previous=$x
   done
-  return $generic
+  [ -n "$hit" ]
 }
 
 # ---------------------------------------------------------------- build and run
@@ -451,7 +465,11 @@ run_job() { # <build|run> [--sim x] -- command
     done <<END
 $(sed -n 's/^env[[:space:]]*=[[:space:]]*//p' "$rule")
 END
-    [ "$(field "$rule" tweak)" = xcode_arm64 ] && only_arm64 "$@" && set -- "$@" ARCHS=arm64
+    if should_append "$rule" "$@"; then
+      local extra
+      read -ra extra <<<"$(field "$rule" append)"
+      set -- "$@" "${extra[@]}"
+    fi
   fi
 
   # whoever already reserved the resource uses their own reservation
@@ -461,8 +479,9 @@ END
   arrival=${BERTH_TICKET:-$(now)}
   if [ -z "$reserved" ]; then
     previous=""
+    local lock_options=${LOCK_OPTIONS:-$(every_rule_words lock_options)}
     for x in "$@"; do
-      for t in $LOCK_OPTIONS; do
+      for t in $lock_options; do
         # with {udid} in the path each resource has its own folder, and the resource lock already separates them
         [ "$previous" = "$t" ] && case "$x" in *'{udid}'*|*'{id}'*) ;; *) folder_locks="$folder_locks dir-$(printf %s "${x%/}" | cksum | cut -d' ' -f1)" ;; esac
       done
@@ -498,7 +517,7 @@ END
     take 9 "$lane" $(slots_of "$lane")
     slot=$TAKEN
   fi
-  [ "$lane" = build ] && wait_for_xcode
+  [ "$lane" = build ] && wait_for_ide
   disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
   [ "$lane" = run ] && export BERTH_NO_BUILD=1
 
@@ -545,7 +564,7 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
   fi
   take 9 "$lane" $(slots_of "$lane")
   slot=$TAKEN
-  [ "$lane" = build ] && wait_for_xcode
+  [ "$lane" = build ] && wait_for_ide
   echo "$device" > "$active.tmp" && mv "$active.tmp" "$active"
   while [ -n "$(find "$active" -mmin -"$minutes" 2>/dev/null)" ]; do
     [ "$watched" = 0 ] || kill -0 "$watched" 2>/dev/null || break

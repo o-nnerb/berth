@@ -281,8 +281,9 @@ def check():
 
     # 7. outside the queue, and disk
     inside = {i for p, d in procs.items() if CORE in d['cmd'] for i in tree(p, children)}
+    is_outside = common.outside_checker()
     for pid, d in procs.items():
-        if pid not in inside and d['age'] > 60 and common.outside_queue(name_of(d['cmd']), d['cmd']):
+        if pid not in inside and d['age'] > 60 and is_outside(name_of(d['cmd']), d['cmd']):
             alert(f'outside:{pid}', f"{name_of(d['cmd'])} running outside the queue for {int(d['age'] / 60)} min", notify=False)
     free_gb = common.disk_free_gb()
     if free_gb < common.risk_gb():
