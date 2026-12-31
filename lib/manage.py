@@ -11,6 +11,7 @@ KEYS = {
     'run_slots': ('tests and executions at the same time', None, 1),
     'jobs': ('cores per build', None, 1),
     'timeout_min': ('minutes before a job is stopped', '60', 1),
+    'kill_after_s': ('seconds a stopped job has to end before it is killed', '10', 1),
     'disk_risk_gb': ('free GB below which the disk is at risk', '20', 0),
     'disk_target_gb': ('free GB at which cleanup stops', 'twice the risk', 0),
     'disk_critical_gb': ('free GB below which cleanup also deletes download caches', 'half the risk', 0),

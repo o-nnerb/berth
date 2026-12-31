@@ -108,6 +108,7 @@ load() {
   j=$(((cores + BUILD_SLOTS - 1) / BUILD_SLOTS)); t=$((memory / (BUILD_SLOTS * 2))); [ $t -lt $j ] && j=$t; [ $j -lt 2 ] && j=2
   number jobs "$(cfg BERTH_JOBS jobs "$j")" 1 "$j"; JOBS=$NUM
   number timeout_min "$(cfg BERTH_TIMEOUT_MIN timeout_min 60)" 1 60; TIMEOUT_MIN=$NUM
+  number kill_after_s "$(cfg BERTH_KILL_AFTER_S kill_after_s 10)" 1 10; KILL_AFTER=$NUM
   number disk_risk_gb "$(cfg BERTH_DISK_RISK_GB disk_risk_gb 20)" 0 20; DISK_RISK=$NUM
   LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options "") # empty: what the rules say
   WAIT_FOR_IDE=$(cfg BERTH_WAIT_FOR_IDE wait_for_ide "$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)") # xcode: the old name
@@ -407,9 +408,15 @@ should_append() { # <rule> <arguments...>
 
 # ---------------------------------------------------------------- build and run
 
+wait_group() { # <process group>: it was told to stop; after KILL_AFTER seconds it is made to
+  local n=0
+  while kill -0 -- "-$1" 2>/dev/null && [ $n -lt $((KILL_AFTER * 5)) ]; do sleep 0.2; n=$((n + 1)); done
+  kill -KILL -- "-$1" 2>/dev/null
+}
+
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
-  local device="" class="" locks="" reserved="" folder_locks="" prog rule allowed reason pattern x previous t fd r
+  local device="" class="" locks="" reserved="" folder_locks="" prog rule allowed reason pattern x previous t fd
   if [ "${1:-}" = --sim ]; then
     class=$2; shift 2
     check_resource "$class"
@@ -472,8 +479,14 @@ END
     fi
   fi
 
-  # whoever already reserved the resource uses their own reservation
-  [ "$lane" = run ] && [ -e "$STATE/active.$OWNER.run" ] && reserved=1
+  # whoever already reserved the resource uses their own reservation, and only for what it holds
+  local mark="$STATE/active.$OWNER.run" held="" use="$STATE/user.$OWNER.$$"
+  if [ "$lane" = run ] && reservation_alive "$mark"; then
+    held=$(cat "$mark" 2>/dev/null)
+    [ -z "$class" ] || serves "$held" "$class" || die "you hold a reservation of $held, which is not '$class': release it first (berth release $OWNER)"
+    echo "$held" > "$use.tmp" && mv "$use.tmp" "$use" # the reservation is not dropped while this job lives
+    if [ -e "$mark" ]; then reserved=1; else rm -f "$use"; fi
+  fi
 
   # Folder and tool locks come before the resource: waiting for one does not hold a device idle.
   arrival=${BERTH_TICKET:-$(now)}
@@ -497,8 +510,7 @@ END
   if [ -n "$class" ]; then
     locks=$(locks_for "$class")
     if [ -n "$reserved" ]; then
-      device=$(resolve "$class"); r=$(cat "$STATE/active.$OWNER.run" 2>/dev/null)
-      case " $(echo $locks) " in *" dev-$r "*) device=$r ;; esac
+      device=$held
     else
       # without {udid} in the command there may be a fixed id inside it: stick to the first resource
       case "$*" in *'{udid}'*|*'{id}'*) ;; *) locks=${locks%%$'\n'*} ;; esac
@@ -529,14 +541,26 @@ END
   local children niced=(nice -n 10)
   children=$(cfg BERTH_JOBS_USE jobs_use "$PROJECT")
   [ -z "${BERTH_NICED:-}" ] || niced=() # a job inside a job is not lowered twice
+  # a signal to berth stops the job, and nothing is released before the job is gone
+  job="" cancelled=""
+  trap 'cancelled=130; [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null' INT
+  trap 'cancelled=143; [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null' TERM
+  trap 'cancelled=129; [ -z "$job" ] || kill -TERM -- "-$job" 2>/dev/null' HUP
   set -m
   BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" 5>&- &
   job=$!
-  ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
+  ( sleep $((TIMEOUT_MIN * 60)); echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2; kill -TERM -- -$job; wait_group $job ) 3>&- 4>&- 5>&- 8>&- 9>&- &
   timer=$!
   set +m
-  trap 'kill -TERM -- -$job 2>/dev/null' INT TERM HUP
-  wait $job; rc=$?
+  wait $job 2>/dev/null; rc=$? # quiet: bash would print "Killed" with the whole command line
+  local over=""
+  [ $(($(date +%s) - start)) -lt $((TIMEOUT_MIN * 60)) ] || over=124
+  if [ -n "$cancelled$over" ]; then
+    # the signal interrupted the wait, or what the job started is still running
+    wait_group $job 2>/dev/null
+    wait $job 2>/dev/null; rc=$?
+    [ "$rc" != 0 ] || rc=${cancelled:-$over}
+  fi
   kill -- -$timer 2>/dev/null
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$(($(date +%s) - start))" "$rc" "$what" >> "$STATE/history.tsv"
   if [ -z "$reserved" ]; then
@@ -545,13 +569,38 @@ END
     fd=5
     for t in $folder_locks; do release $fd "$t"; fd=$((fd - 1)); done
     [ -n "$device" ] && release 8 "dev-$device"
+  else
+    rm -f "$use"
+    [ ! -e "$mark" ] || touch "$mark" # used just now: its time starts again
   fi
   exit $rc
 }
 
 # ---------------------------------------------------------------- reservations
 
-# guardian process: holds the slot while the "active" mark exists (and the watched pid lives)
+serves() { # <held id> <class|id>: is what is held one of the resources asked for?
+  case " $(echo $(locks_for "$2")) " in *" dev-$1 "*) return 0 ;; esac
+  return 1
+}
+reservation_alive() { # <mark>: it is there and its guardian lives (no .guard: made by an older berth)
+  local g
+  [ -e "$1" ] || return 1
+  g=$(cat "$1.guard" 2>/dev/null)
+  [ -n "$g" ] || return 0
+  case "$(ps -ww -p "$g" -o command= 2>/dev/null)" in *berth-core.sh*) return 0 ;; esac
+  return 1
+}
+being_used() { # <held id>: is a job of this owner running on it?
+  local f
+  for f in "$STATE/user.$OWNER".*; do
+    case "${f#"$STATE/user.$OWNER."}" in ''|*[!0-9]*) continue ;; esac
+    if alive "$f"; then [ "$(cat "$f" 2>/dev/null)" = "$1" ] && return 0; else rm -f "$f"; fi
+  done
+  return 1
+}
+
+# guardian process: holds the slot while the "active" mark exists (and the watched pid lives), and for
+# as long as a job runs on it. The .guard file says which guardian the mark belongs to.
 _hold() { # <lane> <watched pid|0> <minutes> [resource]
   local lane=$1 watched=$2 minutes=$3 target=${4:-} device="" locks slot
   active="$STATE/active.$OWNER.$lane"
@@ -565,12 +614,21 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
   take 9 "$lane" $(slots_of "$lane")
   slot=$TAKEN
   [ "$lane" = build ] && wait_for_ide
+  echo $$ > "$active.guard"
   echo "$device" > "$active.tmp" && mv "$active.tmp" "$active"
-  while [ -n "$(find "$active" -mmin -"$minutes" 2>/dev/null)" ]; do
-    [ "$watched" = 0 ] || kill -0 "$watched" 2>/dev/null || break
+  local expired
+  while [ -e "$active" ] && [ "$(cat "$active.guard" 2>/dev/null)" = $$ ]; do
+    expired=""
+    [ -n "$(find "$active" -mmin -"$minutes" 2>/dev/null)" ] || expired=1
+    if [ -n "$expired" ] || { [ "$watched" != 0 ] && ! kill -0 "$watched" 2>/dev/null; }; then
+      being_used "$device" || break
+      [ -z "$expired" ] || touch "$active"
+    fi
     sleep "$POLL"
   done
-  rm -f "$active"
+  # a newer reservation of the same owner keeps its mark
+  [ "$(cat "$active.guard" 2>/dev/null)" != $$ ] || rm -f "$active" "$active.guard"
+  while being_used "$device"; do sleep "$POLL"; done # released while a job still runs
   [ -n "$device" ] && tidy "$device"
   release 9 "$slot"
   [ -n "$device" ] && release 8 "dev-$device"
@@ -578,7 +636,13 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
 
 hold_reservation() { # <lane> <watched pid|0> <minutes> [resource]: returns once the slot belongs to this owner
   local active="$STATE/active.$OWNER.$1" g
-  [ -e "$active" ] && { touch "$active"; return 0; }
+  if reservation_alive "$active"; then
+    local held
+    held=$(cat "$active" 2>/dev/null)
+    [ -z "${4:-}" ] || serves "$held" "$4" || die "you already hold $held, which is not '$4': release it first (berth release $OWNER)"
+    touch "$active"; return 0
+  fi
+  rm -f "$active" "$active.guard" # left by a guardian that died
   BERTH_OWNER=$OWNER nohup "$SELF" _hold "$@" </dev/null >"$STATE/guardian.$OWNER.$1.log" 2>&1 &
   g=$!
   trap "kill $g 2>/dev/null; exit 130" INT TERM HUP
