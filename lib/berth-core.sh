@@ -312,7 +312,8 @@ waiting_from() { # <queue>: called while waiting; refuses a wait that would neve
   local p others=""
   must_not_wait "$1" && die "'$1' is taken, and waiting for it from inside a job could deadlock"
   for p in ${BERTH_CHAIN:-}; do [ "$p" = "$PROJECT" ] || others="$others $p"; done
-  [ -n "$others" ] || return 0
+  [ -n "$others" ] && [ -z "$DECLARED" ] || return 0
+  DECLARED=1
   mkdir -p -m 700 "$BERTH_ROOT_STATE/waits" || die "cannot write to $BERTH_ROOT_STATE"
   echo "$PROJECT$others" > "$BERTH_ROOT_STATE/waits/wait.$$"
   if circle; then
@@ -322,10 +323,12 @@ waiting_from() { # <queue>: called while waiting; refuses a wait that would neve
 }
 
 now() { echo "${BERTH_URGENT:+0}$(perl -MTime::HiRes=time -e 'printf "%017.6f", time')"; }
+LANE="" # build or run; empty for the lock of a remote copy
 arrival="" # time of the request: it counts for all its locks, so waiting for one does not lose the place in others
 # take <descriptor> <queue> <locks that serve...>: wait for the turn
 take() {
   local fd=$1 q=$2 when ticket told="" l; shift 2
+  DECLARED=""
   # a reservation outlives the job that asks for it, so it cannot use what the job holds
   if [ -z "${OUTLIVES:-}" ]; then
     for l in "$@"; do above "$l" && { TAKEN=$l; return 0; }; done
@@ -480,6 +483,8 @@ wait_group() { # <process group>: it was told to stop; after KILL_AFTER seconds 
   kill -KILL -- "-$1" 2>/dev/null
 }
 
+real_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; } # it may not exist yet
+
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
   LANE=$lane
@@ -539,6 +544,14 @@ run_job() { # <build|run> [--sim x] -- command
     done <<END
 $(sed -n 's/^env[[:space:]]*=[[:space:]]*//p' "$rule")
 END
+    while IFS= read -r x; do # env_default=NAME=value (only if you have not set it)
+      [ -n "$x" ] || continue
+      t=${x%%=*}; x=${x#*=}
+      case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
+      [ -n "${!t:-}" ] || export "$t=${x//\{jobs\}/$JOBS}"
+    done <<END
+$(sed -n 's/^env_default[[:space:]]*=[[:space:]]*//p' "$rule")
+END
     if should_append "$rule" "$@"; then
       local extra
       read -ra extra <<<"$(field "$rule" append)"
@@ -563,7 +576,7 @@ END
     for x in "$@"; do
       for t in $lock_options; do
         # with {udid} in the path each resource has its own folder, and the resource lock already separates them
-        [ "$previous" = "$t" ] && case "$x" in *'{udid}'*|*'{id}'*) ;; *) folder_locks="$folder_locks dir-$(printf %s "${x%/}" | cksum | cut -d' ' -f1)" ;; esac
+        [ "$previous" = "$t" ] && case "$x" in *'{udid}'*|*'{id}'*) ;; *) folder_locks="$folder_locks dir-$(printf %s "$(real_path "$x")" | cksum | cut -d' ' -f1)" ;; esac
       done
       previous=$x
     done

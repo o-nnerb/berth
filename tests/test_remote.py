@@ -8,6 +8,7 @@ FAKE_SSH = """#!/bin/bash
 echo "ssh $*" >> "$FAKES/ssh.log"
 while [ "${1:-}" = -o ]; do shift 2; done
 address=$1; shift
+echo $$ > "$FAKES/ssh.pid"
 case "$address" in *down*) exit 255 ;; esac
 for v in $(compgen -v BERTH_); do unset "$v"; done
 export HOME=$FAKE_REMOTE/home BERTH_STATE=$FAKE_REMOTE/state BERTH_CONFIG=$FAKE_REMOTE/conf BERTH_RESOURCES=$FAKE_REMOTE/conf/resources
@@ -110,6 +111,39 @@ class Remote(Sandbox):
         self.wait_start('far')
         self.assertIn('still running', self.on('remote', 'clean', 'mini', rc=2))
         self.open_gate('far')
+
+    def test_a_job_left_running_there_keeps_its_copy(self):
+        p = self.launch('me', 'build', '--on', 'mini', '--', *self.job('far'), cwd=self.project)
+        self.wait_start('far')
+        os.kill(int(self.get('fakes/ssh.pid')), signal.SIGKILL)  # the connection drops
+        p.wait(timeout=20)
+        self.put('project/code.txt', 'changed\n')
+        self.launch('next', 'build', '--on', 'mini', '--', 'cat', 'code.txt', cwd=self.project, BERTH_OWNER='me')
+        self.wait_for(lambda: 'still running' in self.get('next.out'), 'the next one to wait')
+        with open(self.copies('code.txt')[0]) as f:
+            self.assertEqual(f.read(), 'hello\n')
+        self.open_gate('far')
+        self.assertEqual(self.processes[-1].wait(timeout=20), 0)
+        self.assertIn('changed', self.get('next.out'))
+        self.assertNotIn('unbound', self.get('next.out'))
+
+    def test_waiting_here_for_the_copy_is_quiet(self):
+        self.launch('me', 'build', '--on', 'mini', '--', *self.job('far'), cwd=self.project)
+        self.wait_start('far')
+        self.launch('next', 'build', '--on', 'mini', '--', 'true', cwd=self.project, BERTH_OWNER='me')
+        self.wait_for(lambda: 'waiting in queue' in self.get('next.out'), 'the next one to wait')
+        self.still_waiting('next')
+        self.open_gate('far')
+        self.assertEqual(self.processes[-1].wait(timeout=20), 0)
+        self.assertNotIn('unbound', self.get('next.out'))
+
+    def test_each_project_has_its_own_copy(self):
+        self.berth('project', 'add', 'agents')
+        self.folder('other-mac/conf/projects/agents')
+        self.berth('--project', 'agents', 'remote', 'add', 'mini', 'dev@cable.test')
+        self.on('build', '--on', 'mini', '--', 'true')
+        self.on('--project', 'agents', 'build', '--on', 'mini', '--', 'true')
+        self.assertEqual(len(self.copies('code.txt')), 2)
 
     def test_status_of_the_other_machine(self):
         self.assertIn('build: free', self.berth('status', '--on', 'mini'))

@@ -29,9 +29,22 @@ on_machine() { # <script>: run a script on ADDRESS, whatever its login shell is
   printf 'export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"\n%s\n' "$1" | ssh "${SSH_OPTIONS[@]}" "$ADDRESS" bash -s
 }
 
-copy_key() { # one remote copy per local folder (and owner, when given)
+this_computer() { scutil --get LocalHostName 2>/dev/null || uname -n; } # the Mac's hostname changes with the network
+
+copy_key() { # one remote copy per computer, project and local folder (and owner, when given)
   local base=${BERTH_OWNER:-$(basename "$PWD")}
-  printf '%s-%s' "$(safe_name "$base")" "$(printf %s "$PWD" | cksum | cut -d' ' -f1)"
+  printf '%s-%s' "$(safe_name "$base")" "$(printf '%s\n' "$(this_computer)" "$PROJECT" "$PWD" | cksum | cut -d' ' -f1)"
+}
+
+wait_copy_idle() { # <remote base> <machine>: a lost connection leaves the job running there, still reading the copy
+  local state told=""
+  while :; do
+    state=$(on_machine "p=\$(cat $(printf %q "$1/job") 2>/dev/null)
+case \"\$([ -z \"\$p\" ] || ps -ww -p \"\$p\" -o command=)\" in *berth*) echo running ;; *) echo idle ;; esac") || die "cannot check the copy on $2"
+    [ "$state" = running ] || return 0
+    [ -n "$told" ] || { warn "a job from this folder is still running on $2; waiting for it before copying"; told=1; }
+    sleep "$POLL"
+  done
 }
 
 check_folder() { # never copy the home folder or anything above it
@@ -60,6 +73,8 @@ where=/System/Volumes/Data; [ -d \$where ] || where=/
 free=\$(df -k \$where | awk 'NR==2{printf \"%d\", \$4 / 1048576}')
 [ \$free -ge $(printf %q "$min") ] || { echo \"berth: only \$free GB free on that machine\" >&2; exit 2; }
 mkdir -p $(printf %q "$src") $(printf %q "$data")" || exit 2
+
+  wait_copy_idle "$base" "$machine"
 
   local ignore=()
   [ -f .berthignore ] && ignore=(--exclude-from=.berthignore)

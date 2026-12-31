@@ -8,6 +8,13 @@ CONF = os.environ.get('BERTH_CONFIG') or os.path.join(HOME, '.config', 'berth')
 ROOT_CONF = os.environ.get('BERTH_ROOT_CONFIG') or CONF  # projects live under it and inherit its files
 RESOURCES = os.environ.get('BERTH_RESOURCES') or os.path.join(CONF, 'resources')
 STATE = os.environ.get('BERTH_STATE') or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, '.local/state/berth')
+ROOT_STATE = os.environ.get('BERTH_ROOT_STATE') or STATE
+
+
+def state_dirs():
+    """The state of the default queue and of every project."""
+    names = (os.path.basename(p) for p in glob.glob(os.path.join(ROOT_CONF, 'projects', '*')) if os.path.isdir(p))
+    return sorted({STATE, ROOT_STATE, *(f'{ROOT_STATE}-{n}' for n in names)})
 CORE = 'berth-core.sh'  # a queue process is recognized by this name
 ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]*')
 CLASS_PATTERN = re.compile(r'[A-Za-z][A-Za-z0-9_-]*')
