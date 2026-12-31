@@ -26,7 +26,7 @@ Berth: a local queue for builds, tests and shared resources.
   berth dashboard [--no-open | --foreground | --stop]        local web page on localhost, read only
 
   berth init [--project <dir>]                               add the Claude Code hook and CLAUDE.md notes
-  berth setup [--create] [--old-ios X.Y] [--reset] [--dry-run]
+  berth setup [--create] [--old KIND=VERSION] [--reset] [--dry-run]
   berth config [set <key> <value> | unset <key>]
   berth resource [list | add <class> <id>... [--group <name>] | off <id|class> | on <id|class> | rm <id|class>]
   berth rule [list | off <name> | on <name>]
@@ -289,17 +289,29 @@ release() {
   flock_fd "$1" 8
 }
 
-xcode_compiling() { # is the user's own Xcode compiling?
-  ps -ww -axo pid=,ppid=,comm= | awk '{p=$1; pp[p]=$2; $1=""; $2=""; c[p]=$0}
-    END { for (p in c) { if (c[p] !~ /\/(swift-frontend|clang)$/) continue
-            a=pp[p]; n=0
-            while (a>1 && n++<10) { if (c[a] ~ /\/Contents\/MacOS\/Xcode$/) exit 0; a=pp[a] } }
+rule_values() { # <field>: its value in every rule in force, one per line
+  local f v
+  while IFS= read -r f; do
+    v=$(field "$f" "$1"); [ -z "$v" ] || printf '%s\n' "$v"
+  done <<<"$(definitions rules disabled_rules BERTH_DISABLED_RULES)"
+}
+rule_words() { echo $(rule_values "$1" | tr ' ' '\n' | sort -u); }
+
+ide_compiling() { # is one of the rules' compilers running under an IDE of theirs (yours, outside the queue)?
+  local ide compilers
+  ide=$(rule_values ide | paste -sd '|' -)
+  [ -n "$ide" ] || return 1
+  compilers=" $(rule_words compilers) "
+  ps -ww -axo pid=,ppid=,comm= | awk -v ide="$ide" -v list="$compilers" '{p=$1; pp[p]=$2; $1=""; $2=""; sub(/^ +/, ""); c[p]=$0}
+    END { for (p in c) { n=split(c[p], part, "/"); if (!index(list, " " part[n] " ")) continue
+            a=pp[p]; k=0
+            while (a>1 && k++<10) { if (c[a] ~ ide) exit 0; a=pp[a] } }
           exit 1 }'
 }
 wait_for_xcode() {
   [ "$WAIT_FOR_XCODE" = 1 ] || return 0
   local i=0
-  while xcode_compiling && [ $i -lt 60 ]; do [ $i -eq 0 ] && warn "Xcode is compiling; waiting up to 10 min"; sleep 10; i=$((i + 1)); done
+  while ide_compiling && [ $i -lt 60 ]; do [ $i -eq 0 ] && warn "your IDE is compiling; waiting up to 10 min"; sleep 10; i=$((i + 1)); done
 }
 
 # ---------------------------------------------------------------- tool rules
@@ -492,7 +504,7 @@ END
 
   # short summary for the dashboard history
   local what=$prog start job timer rc
-  for x in build build-for-testing test-without-building docbuild archive test; do has_word "$x" "$@" && { what="$prog $x"; break; }; done
+  for x in $(rule_words shows); do has_word "$x" "$@" && { what="$prog $x"; break; }; done
   start=$(date +%s)
   # berth commands inside the job go to this project, or to the one in jobs_use
   local children niced=(nice -n 10)

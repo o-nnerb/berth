@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """berth config, berth resource and berth rule: change slots, resources and rules without editing files."""
-import argparse, os, sys
+import argparse, fnmatch, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import common, configfiles, devices
+import common, configfiles
 
 # key -> (what it is, default, minimum if it is a number)
 KEYS = {
@@ -17,7 +17,7 @@ KEYS = {
     'port': ('dashboard port', '8770', 1),
     'jobs_use': ('project that berth commands inside jobs go to', 'the same one', None),
     'notify': ('screen notifications (1 or 0)', '1', 0),
-    'wait_for_xcode': ('a build waits for your open Xcode to finish compiling (1 or 0)', '1', 0),
+    'wait_for_xcode': ('a build waits for your open IDE (Xcode) to finish compiling (1 or 0)', '1', 0),
     'lock_options': ('options whose folder one command at a time may use', '-derivedDataPath', None),
     'disabled_rules': ('tool rules that are off', '', None),
     'disabled_devices': ('device kinds that are off', '', None),
@@ -97,7 +97,26 @@ def set_group(cls, group):
     print(f'{cls}: group {group}' if group else f'{cls}: no group')
 
 
-def add(cls, ids, create, ios, group):
+def created(cls, version, kind_name):
+    """A new device for the class, made by the first kind that creates such classes."""
+    kind = next((k for k in common.device_kinds() if k.get('create') and (not kind_name or k['key'] == kind_name)
+                 and any(fnmatch.fnmatchcase(cls, p) for p in k.get('creates', '').split())), None)
+    if not kind:
+        fail(f'no device kind knows how to create a {cls}' + (f' ({kind_name})' if kind_name else ''))
+    r = common.run_command(kind, 'create', BERTH_CLASS=cls, BERTH_VERSION=version or '')
+    found = []
+    for line in r.stdout.splitlines():
+        what, *rest = line.split('\t')
+        if what == 'say' and rest:
+            print(rest[0])
+        elif what == 'resource' and len(rest) == 2 and common.ID_PATTERN.fullmatch(rest[1]):
+            found.append(rest[1])
+    if r.returncode != 0 or not found:
+        fail(r.stderr.strip() or f"{kind['key']}: nothing was created")
+    return found
+
+
+def add(cls, ids, create, version, kind_name, group):
     if not common.CLASS_PATTERN.fullmatch(cls) or cls in ('disposable', 'disabled'):
         fail(f'invalid class name: {cls} (letters, numbers, - and _)')
     all_resources = common.resources()
@@ -110,19 +129,7 @@ def add(cls, ids, create, ios, group):
         if i in used:
             fail(f'{i} is already in class {used[i]}')
     if create:
-        data = devices.simctl()
-        if data is None:
-            fail('simctl did not answer: cannot create a simulator')
-        rt = devices.runtime(data, ios)
-        if not rt:
-            fail(f'iOS {ios or ""} is not installed')
-        fam = 'ipad' if cls.startswith('ipad') else 'duo' if cls.startswith('duo') else 'iphone'
-        model = devices.preferred(rt.get('supportedDeviceTypes', []), fam)
-        if not model:
-            fail(f'iOS {rt["version"]} has no {fam} device')
-        name = devices.free_names(data, cls, 1)[0]
-        ids = ids + [devices.create(name, model, rt)]
-        print(f"created '{name}' ({model['name']}, iOS {rt['version']})")
+        ids = ids + created(cls, version, kind_name)
     if not ids:
         fail('give the id (udid, emulator-NNNN, port...) or use --create')
     configfiles.change_resources({cls: ' '.join(all_resources.get(cls, []) + ids)})
@@ -164,8 +171,9 @@ def resource(args):
     ap.add_argument('action', nargs='?', default='list', choices=['list', 'add', 'off', 'on', 'rm'])
     ap.add_argument('name', nargs='?', help='class or id')
     ap.add_argument('ids', nargs='*')
-    ap.add_argument('--create', action='store_true', help='create an iOS simulator for the class')
-    ap.add_argument('--ios', help='iOS version of the simulator to create')
+    ap.add_argument('--create', action='store_true', help='create a new device for the class')
+    ap.add_argument('--version', '--ios', help='system version of the device to create')
+    ap.add_argument('--kind', help='device kind to create it with')
     ap.add_argument('--group', help='heading for the class in status and on the dashboard ("" removes it)')
     o = ap.parse_intermixed_args(args)
     if o.group is not None and o.action != 'add':
@@ -175,7 +183,7 @@ def resource(args):
     if not o.name:
         fail(f'give the class or id: berth resource {o.action} <name>')
     if o.action == 'add':
-        add(o.name, o.ids, o.create, o.ios, o.group)
+        add(o.name, o.ids, o.create, o.version, o.kind, o.group)
     elif o.action == 'rm':
         remove(o.name)
     else:
@@ -209,5 +217,5 @@ if __name__ == '__main__':
     command, rest = sys.argv[1], sys.argv[2:]
     try:
         {'config': config, 'resource': resource, 'rule': rule}[command](rest)
-    except devices.Failure as e:
-        fail(e)
+    except KeyboardInterrupt:
+        sys.exit(130)

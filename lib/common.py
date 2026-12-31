@@ -77,6 +77,34 @@ def rules():
     return definitions('rules')
 
 
+def rule_values(field, every=False):
+    """That field of every rule that is on (or of every rule), where set."""
+    found = [pairs(path) for _, path, _ in rules()] if every else enabled_definitions('rules')
+    return [r[field] for r in found if r.get(field)]
+
+
+def rule_words(field, every=False):
+    return {w for value in rule_values(field, every) for w in value.split()}
+
+
+def rule_pattern(field, every=False):
+    """The rules' regular expressions of that field joined in one, or None. A broken one is left out."""
+    good = []
+    for value in rule_values(field, every):
+        try:
+            re.compile(value)
+        except re.error:
+            continue
+        good.append(f'(?:{value})')
+    return re.compile('|'.join(good)) if good else None
+
+
+def outside_queue(name, cmd):
+    """Is this a tool that a rule wants to see only inside the queue?"""
+    return any(name in r.get('outside', '').split() and not any(a in cmd.split() for a in r.get('outside_except', '').split())
+               for r in enabled_definitions('rules'))
+
+
 def enabled_definitions(kind):
     """The settings of the ones that are on, yours first."""
     off = config('BERTH_DISABLED_' + kind.upper(), 'disabled_' + kind, '').split()
@@ -91,14 +119,28 @@ def kind_of(ident):
             return kind
 
 
+def run_command(definition, field, **env):
+    """Runs one of the definition's commands, or returns None if it has none."""
+    command = definition.get(field)
+    if not command:
+        return None
+    return subprocess.run(['/bin/sh', '-c', definition.get('prelude', '') + '\n' + command],
+                          env={**os.environ, 'BERTH_SHARE': os.path.join(LIB, '..', 'share'), **env},
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
 def device_command(kind, field, **env):
     """Output lines of one of the kind's commands; empty if it has none or fails."""
-    command = kind.get(field)
-    if not command:
-        return []
-    r = subprocess.run(['/bin/sh', '-c', kind.get('prelude', '') + '\n' + command], env={**os.environ, **env},
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    return r.stdout.splitlines() if r.returncode == 0 else []
+    r = run_command(kind, field, **env)
+    return r.stdout.splitlines() if r and r.returncode == 0 else []
+
+
+def device_kinds():
+    """Yours first, then by `order`."""
+    def order(kind):
+        return not kind['own'], int(kind['order']) if kind.get('order', '').isdigit() else 50, kind['key']
+    own = {name for name, _, mine in definitions('devices') if mine}
+    return sorted((dict(k, own=k['key'] in own) for k in enabled_definitions('devices')), key=order)
 
 
 def disabled_rules():
