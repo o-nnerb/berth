@@ -1,5 +1,5 @@
 """A job that calls berth again, projects waiting for each other, and where the state lives."""
-import os, pwd, subprocess, unittest
+import os, pwd, subprocess, sys, time, unittest
 
 from harness import IPHONE1, ROOT, Sandbox
 
@@ -79,6 +79,43 @@ class Folders(Sandbox):
         self.launch('b', 'build', '--', *self.job('b', '--out', f'{here}/dd/'), BERTH_BUILD_SLOTS='2'), self.wait_queued('b')
         self.still_waiting('b')
         self.open_gate('a'), self.wait_start('b')
+
+
+class Killed(Sandbox):
+    """berth is killed with no chance to tidy up; its job goes on."""
+
+    def check(self):
+        code = 'import sys; sys.path.insert(0, sys.argv[1]); import watchdog; watchdog.check(); print(watchdog.check()[0])'
+        return subprocess.run([sys.executable, '-B', '-c', code, f'{ROOT}/lib'], env=self.env, capture_output=True, text=True).stdout
+
+    def kill_berth(self, *args):
+        p = self.launch('a', *args)
+        self.wait_start('a')
+        p.kill(), p.wait()
+
+    def test_the_slot_and_device_stay_with_its_job(self):
+        self.kill_berth('run', '--sim', 'ipad', '--', *self.job('a', '{udid}'))
+        self.assertIn('without its queue', self.check())
+        self.launch('b', 'run', '--sim', 'ipad', '--', *self.job('b', '{udid}')), self.wait_queued('b')
+        self.still_waiting('b')
+        self.open_gate('a'), self.wait_start('b')
+
+    def test_the_output_folder_stays_with_its_job(self):
+        self.put('conf/config', 'lock_options=--out\n')
+        self.kill_berth('build', '--', *self.job('a', '--out', 'dd'))
+        self.check()
+        self.launch('b', 'build', '--', *self.job('b', '--out', 'dd'), BERTH_BUILD_SLOTS='2'), self.wait_queued('b')
+        self.still_waiting('b')
+        self.open_gate('a'), self.wait_start('b')
+
+    def test_a_reservation_waits_for_its_job(self):
+        self.berth('reserve', 'ipad', 'a')
+        self.kill_berth('run', '--sim', 'ipad', '--', *self.job('a', '{udid}'))
+        self.berth('release', 'a')
+        time.sleep(0.8)
+        self.assertNotIn('ipad: free', self.berth('status'))
+        self.open_gate('a')
+        self.wait_for(lambda: 'ipad: free' in self.berth('status'), 'the device to be free')
 
 
 class State(Sandbox):

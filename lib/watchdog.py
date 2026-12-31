@@ -142,6 +142,21 @@ def holders(path):
     return found
 
 
+def job_group(berth):
+    """The process group of the job that a queue process started."""
+    try:
+        return int(read(os.path.join(STATE, f'job.{berth}')))
+    except ValueError:
+        return 0
+
+
+def group_of(pid):
+    try:
+        return os.getpgid(pid)
+    except OSError:
+        return 0
+
+
 def queue_of(lock):
     """The waiting queue that feeds a lock."""
     if re.fullmatch(r'(build|run)\.\d+', lock):
@@ -224,7 +239,9 @@ def check():
         # 3. slot held with no live queue process behind it
         if persists('stuck:' + t, held and not is_berth(pid, procs)):
             behind = [i for p in holders(path) if p != os.getpid() for i in tree(p, children) if i in procs]
-            if any(is_tool(procs[i]['cmd']) for i in behind):
+            group = job_group(pid)
+            # the job itself is never a leftover, whatever it is; the rest is judged by what it looks like
+            if any((group and group_of(i) == group) or is_tool(procs[i]['cmd']) for i in behind):
                 alert('orphan:' + t, f'{label(t)}: a job without its queue is still running (from {who or "?"}); the slot frees when it ends')
             else:
                 # the new file starts unlocked; whoever held it keeps the old one, to no effect
@@ -250,6 +267,12 @@ def check():
                 alert('stalled:' + t, f'{t}: the job of {who} has used no CPU for {int((now - since) / 60)} min')
         else:
             stalled_since.pop(t, None)
+
+    for n in names:  # what a killed queue process left about a job that has since ended
+        m = re.fullmatch(r'job\.(\d+)', n)
+        if m and persists('job:' + n, not is_berth(int(m.group(1)), procs)
+                          and not any(group_of(i) == job_group(int(m.group(1))) for i in procs)):
+            remove(os.path.join(STATE, n))
 
     # 5. free slot with people waiting (one alert per queue)
     firsts = {'dev-' + ids[0] for ids in common.enabled().values() if ids}
