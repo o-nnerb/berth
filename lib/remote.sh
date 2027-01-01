@@ -102,8 +102,11 @@ exec berth$([ "$PROJECT" = default ] || printf ' --project %s' "$PROJECT") $lane
   on_machine "$script" &
   ssh_job=$!
   # losing the connection does not stop the job over there, so ask for it
+  # a script for the other machine, already quoted for it
+  # shellcheck disable=SC2089,SC2155
   local stop="p=\$(cat $(printf %q "$base/job") 2>/dev/null)
 case \"\$([ -z \"\$p\" ] || ps -ww -p \"\$p\" -o command=)\" in *berth*) kill -TERM \"\$p\" ;; esac"
+  # shellcheck disable=SC2090
   trap 'on_machine "$stop" >/dev/null 2>&1; kill $ssh_job 2>/dev/null; exit 130' INT TERM HUP
   wait $ssh_job; rc=$?
   trap - INT TERM HUP

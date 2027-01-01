@@ -460,7 +460,8 @@ move_on() { # <time of the request>: a newer install goes on with this request: 
     name=${_berth_names[_berth_i]}
     [ "${!name-}" = "${_berth_values[_berth_i]}" ] || export "BERTH_WAS_$name=${_berth_values[_berth_i]}"
   done
-  shopt -s execfail
+  shopt -s execfail # what follows the exec is for when it fails
+  # shellcheck disable=SC2093
   exec "$new/lib/berth-core.sh" "${_berth_asked[@]}"
   unset BERTH_MOVED
 }
@@ -684,6 +685,7 @@ rule_env() { # gives the job those variables, once. Uses run_job's
   local x t
   [ -z "$env_done" ] || return 0
   env_done=1
+  # shellcheck disable=SC2163 # it holds NAME=value
   [ -z "$disk_env" ] || export "$disk_env"
   while IFS= read -r x; do # env=NAME=value (appended to whatever is there)
     [ -n "$x" ] || continue

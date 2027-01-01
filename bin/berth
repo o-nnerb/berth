@@ -24,6 +24,7 @@ find_root() {
         if [ ! -e "$copy/lib/berth-core.sh" ]; then
           new=$base/.new.$$
           # one folder at a time: with -p, -m counts only for the last one
+          # shellcheck disable=SC2174
           mkdir -p -m 700 "${base%/*}" && mkdir -p -m 700 "$base" && mkdir -m 700 "$new" &&
             cp -R "$root/bin" "$root/lib" "$root/share" "$new/" &&
             perl -e 'rename $ARGV[0], $ARGV[1]' "$new" "$copy" # fails if another berth made it first

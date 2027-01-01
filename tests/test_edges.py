@@ -1,7 +1,7 @@
 """Smaller things: leftovers, odd input, the order across queues, the hook, the dashboard's key."""
-import glob, json, os, socket, subprocess, sys, threading, time, unittest
+import glob, json, os, subprocess, sys, unittest
 
-from harness import IPAD, IPHONE1, ROOT, Sandbox
+from harness import IPAD, ROOT, Sandbox
 
 ONE = {'BERTH_BUILD_SLOTS': '1', 'BERTH_RUN_SLOTS': '1'}
 
