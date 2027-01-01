@@ -28,7 +28,7 @@ caller_env() { # <names to leave alone>: gives every other variable of the calle
     export "${_berth_names[_berth_i]}=${_berth_values[_berth_i]}"
   done 2>/dev/null
 }
-VERSION=1.3.0
+VERSION=1.4.0
 DIR=$(cd -P "$(dirname "$0")" && pwd)
 SELF=$DIR/berth-core.sh
 CONF=${BERTH_CONFIG:-$HOME/.config/berth}
