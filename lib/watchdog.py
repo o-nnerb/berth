@@ -296,6 +296,21 @@ def check():
         if m and persists('wait:' + n, not is_berth(int(m.group(1)), procs)):
             remove(os.path.join(waits, n))
 
+    # copies of versions (bin/berth) that no process runs; the newest one stays, it is the installed one
+    base = os.environ.get('BERTH_CODE') or os.path.join(os.environ.get('BERTH_ROOT_STATE') or STATE, 'code')
+    copies = []
+    for n in os.listdir(base) if os.path.isdir(base) else []:
+        path = os.path.join(base, n)
+        try:
+            copies.append((os.path.getmtime(path), n, path))
+        except OSError:
+            continue
+    newest = max((c for c in copies if not c[1].startswith('.')), default=None)
+    for c in copies:
+        used = c == newest or any(c[2] + os.sep in d['cmd'] for d in procs.values())
+        if persists('code:' + c[1], not used and now - c[0] > 600):
+            shutil.rmtree(c[2], ignore_errors=True)
+
     # what nothing uses any more: empty tickets (kept a day, their name has the time for BERTH_TICKET) and the
     # locks of output folders. A lock is removed only while held here; whoever had it open notices
     for n in names:

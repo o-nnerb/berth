@@ -43,7 +43,7 @@ class Sandbox(unittest.TestCase):
         self.env = {
             'PATH': f'{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': self.folder('home'), 'TMPDIR': self.folder('tmpdir'),
             'LANG': 'de_DE.UTF-8', 'PERL_BADLANG': '0', 'FAKES': self.fakes, 'ANDROID_HOME': f'{self.tmp}/sdk',
-            'BERTH_STATE': f'{self.tmp}/state', 'BERTH_CONFIG': f'{self.tmp}/conf', 'BERTH_RESOURCES': f'{self.tmp}/conf/resources',
+            'BERTH_STATE': f'{self.tmp}/state', 'BERTH_CODE': f'{self.tmp}/code', 'BERTH_CONFIG': f'{self.tmp}/conf', 'BERTH_RESOURCES': f'{self.tmp}/conf/resources',
             'BERTH_WATCHDOG': '0', 'BERTH_WAIT_FOR_XCODE': '0', 'BERTH_POLL': '0.1', 'BERTH_DISK_FREE_GB': '100',
             'BERTH_CORES': '10', 'BERTH_MEMORY_GB': '32',  # 2 build slots, 2 run slots, 5 jobs
             'DIARY': self.diary, 'GATES': self.gates,
@@ -132,7 +132,7 @@ class Sandbox(unittest.TestCase):
 
     def wait_queued(self, owner):
         def found():
-            return any(self.get(f).strip() == owner for f in glob.glob(f'{self.env["BERTH_STATE"]}/*.ticket.*'))
+            return any(self.get(f).split()[:1] == [owner] for f in glob.glob(f'{self.env["BERTH_STATE"]}/*.ticket.*'))
         self.wait_for(found, f'{owner} to join the queue')
 
     def still_waiting(self, name, seconds=0.8):

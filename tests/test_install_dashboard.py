@@ -1,5 +1,5 @@
 """Installed the way brew does it (command through a link), the state folder and the dashboard."""
-import json, os, shutil, socket, stat, threading, unittest, urllib.request
+import json, os, shutil, socket, stat, subprocess, sys, threading, time, unittest, urllib.request
 
 from harness import IPHONE1, ROOT, Sandbox
 
@@ -14,6 +14,35 @@ class ThroughBrew(Sandbox):
         os.makedirs(f'{self.tmp}/prefix/bin')
         os.symlink('../../Cellar/berth/1.1.1/bin/berth', f'{self.tmp}/prefix/bin/berth')
         return f'{self.tmp}/prefix/bin/berth'
+
+    def copies(self):
+        return sorted(os.listdir(f'{self.tmp}/code')) if os.path.isdir(f'{self.tmp}/code') else []
+
+    def test_an_upgrade_does_not_take_the_files_of_who_is_in_the_queue(self):
+        c, one = self.install(), {'BERTH_BUILD_SLOTS': '1', 'BERTH_CODE': f'{self.tmp}/code'}
+        self.launch('a', 'build', '--', *self.job('a'), command=c, **one), self.wait_start('a')
+        self.launch('b', 'build', '--', *self.job('b'), command=c, **one), self.wait_queued('b')
+        self.assertEqual(len(self.copies()), 1)
+        status = self.berth('status', command=c, **one)
+        self.assertRegex(status, r'build: a pid=\d+ since=[\d:]+ v1\.1\.1')
+        self.assertIn('waiting: b v1.1.1', status)
+        shutil.rmtree(f'{self.tmp}/Cellar/berth/1.1.1/libexec')  # what brew upgrade does
+        self.open_gate('a'), self.wait_start('b')
+        self.open_gate('b')
+        self.wait_for(lambda: 'end b' in self.get('diary'), 'b to end')
+
+    def test_only_copies_that_nobody_uses_are_removed(self):
+        for name, age in (('1.0.0-1', 5000), ('1.0.9-2', 4000), ('1.1.0-3', 3000)):
+            os.utime(self.folder(f'code/{name}/lib'), (time.time() - age,) * 2)
+            os.utime(f'{self.tmp}/code/{name}', (time.time() - age,) * 2)
+        user = subprocess.Popen(
+            ['/bin/sh', '-c', 'sleep 30; :', f'{self.tmp}/code/1.0.9-2/lib/x'])
+        self.addCleanup(lambda: (user.kill(), user.wait()))
+        code = 'import sys; sys.path.insert(0, sys.argv[1]); import watchdog; [watchdog.check() for _ in "123"]'
+        self.folder('state')
+        subprocess.run([sys.executable, '-B', '-c', code, f'{ROOT}/lib'], check=True, capture_output=True,
+                       env={**self.env, 'BERTH_CODE': f'{self.tmp}/code'})
+        self.assertEqual(self.copies(), ['1.0.9-2', '1.1.0-3'])  # one in use, and the newest
 
     def test_finds_its_files_through_the_link(self):
         c = self.install()

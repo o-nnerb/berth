@@ -402,7 +402,7 @@ take() {
   rm -f "$STATE/$q.only.$$" # leftover of an older process with the same number
   [ $# -eq 1 ] && : > "$STATE/$q.only.$$" # marked before the ticket appears
   case "$q" in q-*) echo "$*" > "$STATE/$q.for.$$" ;; esac
-  echo "$OWNER" > "$ticket"
+  echo "$OWNER v$VERSION" > "$ticket" # what status shows: who waits, and with which berth
   while :; do
     if first_in_line "$q" "$ticket"; then try_lock "$fd" "$@" && break
     # someone who only takes the first one does not hold the other resources back from those behind
@@ -413,7 +413,7 @@ take() {
     sleep "$POLL"
   done
   rm -f "$ticket" "$STATE/$q.only.$$" "$STATE/$q.for.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
-  echo "$OWNER pid=$$ since=$(date '+%T')" > "$STATE/$TAKEN.owner"
+  echo "$OWNER pid=$$ since=$(date '+%T') v$VERSION" > "$STATE/$TAKEN.owner"
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
 release() {

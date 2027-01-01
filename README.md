@@ -61,19 +61,16 @@ To update: `brew update` and `brew upgrade berth`, see [updating](#updating-with
 
 ### Updating with jobs in the queue
 
-Each berth process uses the files of its own version, and Homebrew removes the old version when it upgrades. Keep it while jobs are waiting or running:
-
 ```bash
-HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade berth
+brew upgrade berth
 ```
 
-Who is already in the queue finishes with the old version, and new requests use the new one, in the same queue. When nothing is running, remove the old version:
+Homebrew deletes the old version as it installs the new one, so berth does not run from where Homebrew put it: the first command after an install copies it to `~/.local/state/berth/code/<version>`. Who is already in the queue finishes with that copy, and new requests use the new version, in the same queue. `berth status` and the dashboard show the version of each one (`v1.2.0`). The watchdog removes copies nobody uses.
 
-```bash
-brew cleanup berth
-```
+Two updates need care, once:
 
-The exception is an update from 1.0.1 or earlier: those keep the queue elsewhere, so wait until nothing is running, release reservations and stop the dashboard (`berth dashboard --stop`) before updating.
+- from 1.1.1 or earlier, which has no copy: keep the old version while jobs are queued, with `HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade berth`, and remove it later with `brew cleanup berth`;
+- from 1.0.1 or earlier, which keeps the queue elsewhere: wait until nothing is running, release reservations and stop the dashboard (`berth dashboard --stop`) before updating.
 
 ## Setup
 

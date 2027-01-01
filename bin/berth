@@ -8,4 +8,25 @@ while [ -L "$f" ]; do
   case "$f" in /*) ;; *) f=$d/$f ;; esac
 done
 root=$(cd -P "$(dirname "$f")/.." && pwd)
+
+# Homebrew deletes a version when it upgrades, even with jobs still in it. Installed by it, berth runs from a
+# copy of its own; the watchdog removes the copies nobody uses. BERTH_CODE moves them, 0 turns this off.
+case "$root" in
+  */Cellar/*)
+    if [ "${BERTH_CODE:-}" != 0 ]; then
+      version=${root%/libexec}; version=${version##*/}
+      { read -r stamp; read -r home; } < <(perl -e 'print((stat $ARGV[0])[9], "\n", (getpwuid $<)[7], "\n")' "$root/lib/berth-core.sh")
+      base=${BERTH_CODE:-$home/.local/state/berth/code}
+      copy=$base/$version-$stamp # the time tells apart two installs with the same number
+      if [ ! -e "$copy/lib/berth-core.sh" ]; then
+        new=$base/.new.$$
+        # one folder at a time: with -p, -m counts only for the last one
+        mkdir -p -m 700 "${base%/*}" && mkdir -p -m 700 "$base" && mkdir -m 700 "$new" &&
+          cp -R "$root/bin" "$root/lib" "$root/share" "$new/" &&
+          perl -e 'rename $ARGV[0], $ARGV[1]' "$new" "$copy" # fails if another berth made it first
+        rm -rf "$new"
+      fi 2>/dev/null
+      [ ! -e "$copy/lib/berth-core.sh" ] || root=$copy # if it cannot be written, run where it is
+    fi ;;
+esac
 exec "$root/lib/berth-core.sh" "$@"

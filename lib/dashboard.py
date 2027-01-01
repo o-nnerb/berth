@@ -217,6 +217,7 @@ def state():
             pid = next((p[4:] for p in parts if p.startswith('pid=')), '')
             if alive(pid) or locked(lock):
                 v['owner'] = parts[0]
+                v['version'] = next((x[1:] for x in parts[1:] if x.startswith('v')), '')
                 v['age'] = int(now - os.path.getmtime(note)) if os.path.exists(note) else 0
                 root = int(pid) if pid.isdigit() else 0
                 c = procs.get(root, {}).get('cmd', '').split()
@@ -237,14 +238,14 @@ def state():
         if not v['owner']:
             active_at.pop(lock, None)
         for n in sorted(x for x in names if x.startswith(queue + '.ticket.')):
-            who = read(os.path.join(STATE, n))
+            who, _, version = read(os.path.join(STATE, n)).partition(' v')
             pid = n.rsplit('.', 1)[1]
             if who and alive(pid):
                 try:
                     since = float(n[len(queue + '.ticket.'):].rsplit('.', 1)[0])
                 except ValueError:
                     since = now
-                v['waiting'].append({'who': who, 'age': int(now - since)})
+                v['waiting'].append({'who': who, 'version': version, 'age': int(now - since)})
                 in_slots.update(tree(int(pid), children))
         slots.append(v)
     outside, compilers = [], common.rule_words('compilers')
@@ -303,7 +304,7 @@ const dur=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min '+(s%60)+' s':Math.floor(
 function card(v){
   const d=el('div','card');d.append(el('div','muted',v.name+(v.waiting.length?' · '+v.waiting.length+' waiting':'')));
   if(!v.owner){d.append(el('div','who muted','free'))}else{
-    d.append(el('div','who',v.owner));
+    const w=el('div','who',v.owner);if(v.version)w.append(el('span','muted',' · v'+v.version));d.append(w);
     d.append(el('div','muted',(v.command||(v.reserved?'reserved for interactive use':'between commands'))+' · for '+dur(v.age)));
     if(v.testing){
       d.append(el('div','ok','● tests running'));
@@ -312,7 +313,7 @@ function card(v){
       d.append(el('div',moving?'ok':'warn',moving?'● working · CPU '+v.cpu+'%'+(v.compilers?' · '+v.compilers+' compilers':''):'● no CPU use for '+dur(v.idle)));
     }
   }
-  if(v.waiting.length){const o=el('ol');v.waiting.forEach(e=>{const i=el('li','',e.who);i.append(el('span','muted',' · waiting '+dur(e.age)));o.append(i)});d.append(o)}
+  if(v.waiting.length){const o=el('ol');v.waiting.forEach(e=>{const i=el('li','',e.who);if(e.version)i.append(el('span','muted',' · v'+e.version));i.append(el('span','muted',' · waiting '+dur(e.age)));o.append(i)});d.append(o)}
   return d}
 function meter(title,value,fraction,kind,detail){
   const d=el('div','card');d.append(el('div','muted',title),el('div','who',value));
