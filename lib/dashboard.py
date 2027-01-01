@@ -14,6 +14,7 @@ import common
 from common import CORE, STATE, read
 
 PORT = int(common.number('BERTH_PORT', 'port', 8770))
+VERSION = next((x.partition('=')[2] for x in read(os.path.join(common.LIB, CORE)).splitlines() if x.startswith('VERSION=')), '')
 active_at = {}  # lock -> last time the job used CPU
 peak = {'ram': 0.0}  # highest memory use since the dashboard started
 
@@ -263,7 +264,7 @@ def state():
             history.append({'time': time.strftime('%H:%M', time.localtime(int(c[0]))), 'lane': c[1], 'who': c[2],
                             'seconds': int(c[3]), 'rc': int(c[4]), 'command': c[5]})
     return {
-        'time': time.strftime('%H:%M:%S'),
+        'time': time.strftime('%H:%M:%S'), 'version': VERSION,
         'project': os.environ.get('BERTH_PROJECT', 'default'),
         'load': round(os.getloadavg()[0]), 'cores': os.cpu_count(),
         'compilers': sum(name_of(p['cmd']) in compilers for p in procs.values()),
@@ -286,6 +287,7 @@ h1{font-size:19px;margin:0}h2{font-size:12px;text-transform:uppercase;letter-spa
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .grid.pairs{grid-template-columns:repeat(2,minmax(0,1fr))}
 .card{background:var(--c);border:1px solid var(--l);border-radius:12px;padding:12px 14px;min-width:0;overflow-wrap:anywhere}
+h1 span{font-size:13px;font-weight:400}
 .who{font-size:17px;font-weight:600}.bar{height:6px;border-radius:3px;background:var(--l);margin:6px 0;overflow:hidden}.bar i{display:block;height:100%;background:currentColor}ol{margin:8px 0 0;padding-left:20px}
 table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;border-bottom:1px solid var(--l);vertical-align:top}
 </style>
@@ -300,11 +302,13 @@ table{width:100%;border-collapse:collapse}td{padding:5px 8px 5px 0;border-bottom
 <script>
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
 const $=id=>document.getElementById(id);
+let mine=''; // the dashboard's version: a request shows its own only when it differs
+const other=(node,version)=>{if(version&&version!==mine)node.append(el('span','muted',' · v'+version))};
 const dur=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min '+(s%60)+' s':Math.floor(s/3600)+' h '+Math.floor(s%3600/60)+' min';
 function card(v){
   const d=el('div','card');d.append(el('div','muted',v.name+(v.waiting.length?' · '+v.waiting.length+' waiting':'')));
   if(!v.owner){d.append(el('div','who muted','free'))}else{
-    const w=el('div','who',v.owner);if(v.version)w.append(el('span','muted',' · v'+v.version));d.append(w);
+    const w=el('div','who',v.owner);other(w,v.version);d.append(w);
     d.append(el('div','muted',(v.command||(v.reserved?'reserved for interactive use':'between commands'))+' · for '+dur(v.age)));
     if(v.testing){
       d.append(el('div','ok','● tests running'));
@@ -313,7 +317,7 @@ function card(v){
       d.append(el('div',moving?'ok':'warn',moving?'● working · CPU '+v.cpu+'%'+(v.compilers?' · '+v.compilers+' compilers':''):'● no CPU use for '+dur(v.idle)));
     }
   }
-  if(v.waiting.length){const o=el('ol');v.waiting.forEach(e=>{const i=el('li','',e.who);if(e.version)i.append(el('span','muted',' · v'+e.version));i.append(el('span','muted',' · waiting '+dur(e.age)));o.append(i)});d.append(o)}
+  if(v.waiting.length){const o=el('ol');v.waiting.forEach(e=>{const i=el('li','',e.who);other(i,e.version);i.append(el('span','muted',' · waiting '+dur(e.age)));o.append(i)});d.append(o)}
   return d}
 function meter(title,value,fraction,kind,detail){
   const d=el('div','card');d.append(el('div','muted',title),el('div','who',value));
@@ -330,6 +334,7 @@ async function refresh(){
       meter('CPU',e.cpu+'%',e.cpu/100,high?'warn':'ok','load '+e.load+' on '+e.cores+' cores · '+e.compilers+' compilers'),
       meter('Memory',m.used.toLocaleString('en-US')+' of '+m.total+' GB',m.used/m.total,pressure[1],pressure[0]+' · swap '+m.swap.toLocaleString('en-US')+' GB · peak '+m.peak.toLocaleString('en-US')+' GB'));
     const name=e.project==='default'?'Berth':'Berth · '+e.project;document.title=name;document.querySelector('h1').textContent=name;
+    mine=e.version;if(mine)document.querySelector('h1').append(el('span','muted',' v'+mine));
     const t=$('top');t.textContent=e.disk+' GB free on disk'+(e.disk<e.risk?' · AT RISK (limit '+e.risk+' GB)':'')+' · '+e.time;t.className=e.disk<e.risk?'bad':'muted';
     for(const g of ['','other']){const c=e.slots.filter(v=>v.group===g);$(g||'slots').replaceChildren(...c.map(card));if(g)$('block-'+g).hidden=!c.length}
     const names=[...new Set(e.slots.map(v=>v.group).filter(g=>g.startsWith('group:')))];
