@@ -1,6 +1,6 @@
 # Berth
 
-[![Tests](https://github.com/o-nnerb/berth/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/o-nnerb/berth/actions/workflows/tests.yml)
+[![Tests](https://github.com/o-nnerb/berth/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/o-nnerb/berth/actions/workflows/main.yml)
 [![Coverage](https://codecov.io/gh/o-nnerb/berth/graph/badge.svg)](https://codecov.io/gh/o-nnerb/berth)
 [![Release](https://img.shields.io/github/v/release/o-nnerb/berth)](https://github.com/o-nnerb/berth/releases/latest)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-blue)

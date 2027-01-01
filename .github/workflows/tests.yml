@@ -1,9 +1,25 @@
+# Reusable: .github/workflows/main.yml calls it, and so can another repository, with
+#   uses: o-nnerb/berth/.github/workflows/tests.yml@main
 name: Tests
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_call:
+    inputs:
+      runners:
+        description: JSON list of the runners the tests run on
+        type: string
+        default: '["macos-26", "ubuntu-latest"]'
+      test-command:
+        description: what runs the tests
+        type: string
+        default: /usr/bin/python3 -B -m unittest discover -s tests
+      coverage:
+        description: also measure coverage on Linux and send it to Codecov. Needs ci/ and .coveragerc, as berth has them
+        type: boolean
+        default: false
+    secrets:
+      CODECOV_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -13,19 +29,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-latest]
+        os: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - run: /usr/bin/python3 -B -m unittest discover -s tests
+      - run: ${{ inputs.test-command }}
 
   coverage:
+    if: ${{ inputs.coverage }}
     # apart from the tests above, which run without anything watching them
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Measure every python3 process
         run: |
           sudo apt-get update -qq
@@ -36,9 +53,10 @@ jobs:
             "$PWD/.coveragerc" "$RUNNER_TEMP/python/data" |
             sudo tee /usr/lib/python3/dist-packages/zz_berth_coverage.pth >/dev/null
       - name: Run the tests
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
         run: |
-          COVERAGE_BASH_DIR="$RUNNER_TEMP/bash" BASH_ENV="$PWD/ci/bash_env.sh" \
-            /usr/bin/python3 -B -m unittest discover -s tests
+          COVERAGE_BASH_DIR="$RUNNER_TEMP/bash" BASH_ENV="$PWD/ci/bash_env.sh" eval "$TEST_COMMAND"
       - name: Reports
         run: |
           /usr/bin/python3 -m coverage combine
