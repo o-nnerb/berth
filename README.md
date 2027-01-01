@@ -127,7 +127,7 @@ Variables: `BERTH_OWNER` (who is asking), `BERTH_URGENT=1` (jumps ahead of those
 
 If berth itself is killed (`kill -9`), the job it started keeps the slot, the device and the folder until it ends; the watchdog reports it instead of freeing them.
 
-What runs around a job (a device's erase, reset and shutdown, and your `before.` and `after.` commands) has `command_timeout_s` (300) to return; then it is stopped with what it started, and the queue goes on. A server it leaves running after returning is not touched.
+What runs around a job (a device's erase, reset and shutdown, and your `before.` and `after.` commands) has `command_timeout_s` (300) to return; then it is stopped with what it started, and the queue goes on (a `before.` stopped this way counts as failed). A server it leaves running after returning is not touched.
 
 A job does not read the terminal: run from one, its input is empty (a pipe or a file still reaches it), and opening `/dev/tty` to ask something fails. A program that changes how it treats the terminal can still be suspended, until the time limit. The dashboard's address carries a key, so that other users of the computer cannot read it: use the address `berth dashboard` prints.
 
@@ -331,6 +331,10 @@ after.database=psql -d {id} -f ~/scripts/clean.sql
 ```
 
 The command runs as you: treat the file like a script.
+
+`before.` runs once the job has its slot and its device, and if it fails the job ends without running: `after.` runs, and the device is released. The same goes for a `reserve`.
+
+If a use ends without its tidying (`kill -9` on berth, or the computer restarting), the next one to get the device does it first: `after.`, then the erase or reset.
 
 ## Tool rules
 
