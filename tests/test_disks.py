@@ -158,6 +158,12 @@ class Disks(Sandbox):
         self.open_gate('b'), self.wait_start('u')
         self.open_gate('u')
 
+    def test_a_test_inside_the_build_of_its_folder_does_not_wait_for_it(self):
+        self.add()
+        self.fake('xcodebuild', 'printf "%s\\n" "$*" >> "$DIARY"; case "$*" in *test-without*) ;;\n'
+                                f'*) "{ROOT}/bin/berth" run -- xcodebuild test-without-building -scheme App ;; esac\n')
+        self.assertIn('test-without-building', self.ran('--', 'xcodebuild', 'build', '-scheme', 'App'))
+
     def test_two_purges_do_not_delete_more_than_asked(self):
         self.add('data', None, '--max', '1')
         for n in range(3):
