@@ -93,7 +93,7 @@ class Commands(InProcess):
         os.symlink('/bin/bash', f'{self.bin}/fakeide')
         os.symlink('/bin/bash', f'{self.bin}/fakecc')  # not sleep: where it is one binary for many tools, the name picks the tool
         self.fake('tool', 'true\n')
-        ide = self.put('ide.sh', 'fakecc -c "sleep 3; :"\n:\n')
+        ide = self.put('ide.sh', 'fakecc -c "sleep 12; :"\n:\n')
         running = __import__('subprocess').Popen([f'{self.bin}/fakeide', ide], env=self.env)
         self.addCleanup(running.wait, 30)
         __import__('time').sleep(0.5)
