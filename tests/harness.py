@@ -93,7 +93,9 @@ class Sandbox(unittest.TestCase):
         """Leaves it running in the background."""
         with open(os.path.join(self.tmp, f'{owner}.out'), 'w') as out:
             p = subprocess.Popen([command or f'{ROOT}/bin/berth', *args], env={**self.env, 'BERTH_OWNER': owner, **env},
-                                 cwd=cwd or self.tmp, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+                                 cwd=cwd or self.tmp, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True,
+                                 # a shell gives what it starts with & an ignored SIGINT, which bash cannot trap
+                                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         self.processes.append(p)
         return p
 
