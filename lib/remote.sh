@@ -100,14 +100,20 @@ exec berth$([ "$PROJECT" = default ] || printf ' --project %s' "$PROJECT") $lane
   on_machine "$script" &
   ssh_job=$!
   # losing the connection does not stop the job over there, so ask for it
-  trap 'on_machine "kill -TERM \"\$(cat $(printf %q "$base/job"))\" 2>/dev/null" >/dev/null 2>&1; kill $ssh_job 2>/dev/null; exit 130' INT TERM HUP
+  local stop="p=\$(cat $(printf %q "$base/job") 2>/dev/null)
+case \"\$([ -z \"\$p\" ] || ps -ww -p \"\$p\" -o command=)\" in *berth*) kill -TERM \"\$p\" ;; esac"
+  trap 'on_machine "$stop" >/dev/null 2>&1; kill $ssh_job 2>/dev/null; exit 130' INT TERM HUP
   wait $ssh_job; rc=$?
   trap - INT TERM HUP
   release 5 "remote-$machine-$key"
   exit $rc
 }
 
-remote_status() { reach "$1"; echo "== $1 ($ADDRESS)"; on_machine 'berth status'; }
+remote_status() {
+  reach "$1"
+  echo "== $1 ($ADDRESS)"
+  on_machine "berth$([ "$PROJECT" = default ] || printf ' --project %s' "$PROJECT") status"
+}
 
 remote_command() {
   local action=${1:-list} name a list home base

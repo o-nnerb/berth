@@ -45,7 +45,7 @@ def list_projects():
         for port in range(port_of(name), port_of(name) + 10):
             who = dashboard.whoami(port)
             if who.get('app') == 'berth' and who.get('state') == state(name):
-                address = dashboard.url(port)
+                address = dashboard.url(port, state(name))
                 break
         detail = [f"port {port_of(name)}", address]
         detail += [f'{k} {settings[k]}' for k in ('build_slots', 'run_slots', 'jobs_use') if k in settings]
@@ -55,7 +55,7 @@ def list_projects():
 def add(name, jobs_use):
     if not common.CLASS_PATTERN.fullmatch(name) or name == DEFAULT:
         fail(f"invalid project name '{name}' (letters, numbers, - and _, starting with a letter; not '{DEFAULT}')")
-    if name in names():
+    if name.lower() in (n.lower() for n in names()):  # one folder on a disk that ignores case
         fail(f'project {name} already exists')
     if jobs_use and jobs_use not in names() + [name]:
         fail(f'unknown project: {jobs_use}')
@@ -79,14 +79,19 @@ def in_use(name):
                 fcntl.flock(f, fcntl.LOCK_UN)
             except OSError:
                 return True
-    return False
+    # someone in line holds nothing yet
+    return any(dashboard.alive(p.rsplit('.', 1)[1]) for p in glob.glob(os.path.join(state(name), '*.ticket.*'))
+               if os.path.getsize(p))
 
 
 def remove(name):
     if name == DEFAULT or name not in names():
         fail(f'unknown project: {name}' if name != DEFAULT else 'the default project cannot be removed')
     if in_use(name):
-        fail(f'project {name} has a job or reservation running')
+        fail(f'project {name} has a job or reservation running, or someone waiting')
+    users = [n for n in names() if n != name and common.pairs(os.path.join(folder(n), 'config')).get('jobs_use') == name]
+    if users:
+        fail(f"jobs of {', '.join(users)} go to {name} (jobs_use): change that first")
     shutil.rmtree(folder(name))
     print(f'{name}: removed (its configuration was deleted)')
 

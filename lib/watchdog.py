@@ -15,6 +15,7 @@ from common import CORE, STATE, read
 
 INTERVAL = float(os.environ.get('BERTH_WATCHDOG_SEC', 30))
 MAX_WAIT = float(os.environ.get('BERTH_WATCHDOG_WAIT', 60))  # free slot with someone waiting longer than this
+KEEP = 24 * 3600  # seconds that leftover files stay
 STALLED = {'build': 600, 'run': 900}  # job using no CPU
 MAX_IDLE = 1800  # exits after this long with nobody queued
 
@@ -227,7 +228,7 @@ def check():
         text = read(note)
         held = locked(path)
         who = text.split()[0] if text else ''
-        m = re.search(r'pid=(\d+)', text)
+        m = re.search(r' pid=(\d+)', text)  # the owner name has no space
         pid = int(m.group(1)) if m else 0
         active = active or held
 
@@ -273,6 +274,25 @@ def check():
         if m and persists('job:' + n, not is_berth(int(m.group(1)), procs)
                           and not any(group_of(i) == job_group(int(m.group(1))) for i in procs)):
             remove(os.path.join(STATE, n))
+
+    # what nothing uses any more: empty tickets (kept a day, their name has the time for BERTH_TICKET) and the
+    # locks of output folders. A lock is removed only while held here; whoever had it open notices
+    for n in names:
+        p = os.path.join(STATE, n)
+        try:
+            old = now - os.path.getmtime(p) > KEEP
+        except OSError:
+            continue
+        if old and '.ticket.' in n and os.path.getsize(p) == 0:
+            remove(p)
+        elif old and n.startswith('dir-') and n.endswith('.lock') and not queued.get(n[:-5]):
+            with open(p, 'a') as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+                remove(p)
+                remove(p[:-5] + '.owner')
 
     # 5. free slot with people waiting (one alert per queue)
     firsts = {'dev-' + ids[0] for ids in common.enabled().values() if ids}

@@ -6,7 +6,7 @@
   berth dashboard --foreground   runs in this terminal until Ctrl+C
   berth dashboard --stop         stops it
 """
-import argparse, ctypes, fcntl, json, os, re, signal, subprocess, sys, time, urllib.request, webbrowser
+import argparse, ctypes, fcntl, hmac, json, os, re, secrets, signal, subprocess, sys, time, urllib.parse, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -320,7 +320,9 @@ function meter(title,value,fraction,kind,detail){
   d.append(b,el('div','muted',detail));return d}
 async function refresh(){
   try{
-    const e=await (await fetch('state',{cache:'no-store'})).json();
+    const r=await fetch('state'+location.search,{cache:'no-store'});
+    if(r.status===403){const t=$('top');t.textContent='open the address that berth dashboard prints';t.className='bad';return}
+    const e=await r.json();
     const high=e.load>e.cores*3,m=e.memory;
     const pressure={1:['normal pressure','ok'],2:['high pressure','warn'],4:['critical pressure','bad']}[m.pressure]||['pressure ?','muted'];
     $('machine').replaceChildren(
@@ -352,9 +354,13 @@ class Page(BaseHTTPRequestHandler):
             return self.send_error(403)
         if self.path == '/whoami':
             body, kind = json.dumps(identity()).encode(), 'application/json'
-        elif self.path == '/':
+        elif urllib.parse.urlsplit(self.path).path == '/':
             body, kind = PAGE.encode(), 'text/html; charset=utf-8'
-        elif self.path == '/state':
+        elif urllib.parse.urlsplit(self.path).path == '/state':
+            # other users of this computer reach the port too: the key is in the state folder, only yours to read
+            given = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key', [''])[0]
+            if not hmac.compare_digest(given.encode(), key().encode()):
+                return self.send_error(403)
             body, kind = json.dumps(state()).encode(), 'application/json'
         else:
             return self.send_error(404)
@@ -372,29 +378,47 @@ def identity():
     return {'app': 'berth', 'state': STATE, 'pid': os.getpid()}
 
 
+def key(state=STATE):
+    path = os.path.join(state, 'dashboard.key')
+    if not read(path):
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        try:
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+                f.write(secrets.token_urlsafe(16))
+        except FileExistsError:
+            pass
+    return read(path)
+
+
+def ports():
+    if not 0 < PORT < 65536:
+        sys.exit('berth: port must be between 1 and 65535; change with: berth config set port N')
+    return range(PORT, min(PORT + 10, 65536))
+
+
 def whoami(port):
     try:
         with urllib.request.urlopen(f'http://127.0.0.1:{port}/whoami', timeout=2) as r:
             d = json.load(r)
         return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+    except Exception:  # whatever is on the port, HTTP or not
         return {}
 
 
 def running():
     """(port, pid) of this user's own dashboard, or None. Another user or program does not count."""
-    for port in range(PORT, PORT + 10):
+    for port in ports():
         d = whoami(port)
         if d.get('app') == 'berth' and d.get('state') == STATE:
             return port, d.get('pid')
 
 
-def url(port):
-    return f'http://localhost:{port}/'
+def url(port, state=STATE):
+    return f'http://localhost:{port}/?key={key(state)}'
 
 
 def serve():
-    for port in range(PORT, PORT + 10):
+    for port in ports():
         try:
             server = ThreadingHTTPServer(('127.0.0.1', port), Page)
         except OSError:

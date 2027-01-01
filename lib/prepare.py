@@ -128,7 +128,13 @@ def main():
         configfiles.write_text(common.config_file(), config_template())
         print('wrote', common.config_file())
     if o.reset and os.path.exists(common.RESOURCES):
-        shutil.move(common.RESOURCES, common.RESOURCES + '.previous')
+        previous = common.RESOURCES + '.previous'
+        if os.path.exists(previous):  # an older one is numbered, never overwritten
+            n = 1
+            while os.path.exists(f'{previous}.{n}'):
+                n += 1
+            os.replace(previous, f'{previous}.{n}')
+        shutil.move(common.RESOURCES, previous)
         print('previous file at', common.RESOURCES + '.previous')
     if changes or not os.path.exists(common.RESOURCES):
         configfiles.change_resources(changes)

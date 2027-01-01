@@ -68,6 +68,12 @@ def config(args):
         fail(f'{o.key} must be a whole number, at least {minimum}')
     if '\n' in o.value:
         fail('the value cannot contain a line break')
+    if o.key == 'jobs_use':
+        import projects
+        if o.value not in projects.names():
+            fail(f'unknown project: {o.value} (berth project list)')
+    if o.key == 'port' and int(o.value) > 65535:
+        fail('port must be at most 65535')  # B5
     configfiles.change_config({o.key: o.value, **drop})
     print(f'{o.key} = {o.value}')
 

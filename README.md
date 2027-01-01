@@ -110,6 +110,8 @@ If berth itself is killed (`kill -9`), the job it started keeps the slot, the de
 
 What runs around a job (a device's erase, reset and shutdown, and your `before.` and `after.` commands) has `command_timeout_s` (300) to return; then it is stopped with what it started, and the queue goes on. A server it leaves running after returning is not touched.
 
+A job does not read the terminal: run from one, its input is empty (a pipe or a file still reaches it). The dashboard's address carries a key, so that other users of the computer cannot read it: use the address `berth dashboard` prints.
+
 A job may call berth again (a script that calls `berth build`, a Gradle that starts another one). The inner request uses what the job already holds: its slot, its device, its tool and folder locks. Anything it does not hold, it takes only if free; where waiting could deadlock, it is refused instead. That includes a second device of another class, and a `reserve` with no slot left. Between projects, a request that would wait for a project that is already waiting for yours is refused.
 
 A `run` by the owner of a reservation uses it, and only for the resource it holds: asking for another class is refused until the reservation is released. While such a job runs, the reservation does not expire or go to someone else, even if released.

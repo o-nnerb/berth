@@ -90,11 +90,11 @@ select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
 
 cfg() { # <environment variable> <file key> <default>: environment, then file, then default
   local v=${!1:-}
-  [ -n "$v" ] || v=$(sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$CONF/config" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//')
+  [ -n "$v" ] || v=$(field "$CONF/config" "$2")
   printf '%s\n' "${v:-$3}"
 }
-number() { # <name> <value> <minimum> <default>: leaves the number in NUM
-  case "$2" in ''|*[!0-9]*) ;; *) [ "$2" -ge "$3" ] && { NUM=$2; return 0; } ;; esac
+number() { # <name> <value> <minimum> <default>: leaves the number in NUM (08 is eight, not bad octal)
+  case "$2" in ''|*[!0-9]*) ;; *) [ "$((10#$2))" -ge "$3" ] && { NUM=$((10#$2)); return 0; } ;; esac
   [ -n "${TOLERATE:-}" ] || die "$1 must be a whole number, at least $3 (got '$2')"
   warn "invalid $1 ('$2'): using $4"
   NUM=$4
@@ -267,8 +267,12 @@ slots_of() { # <build|run>: slot locks
   while [ $i -le "$n" ]; do echo "$1.$i"; i=$((i + 1)); done
 }
 
-# flock on an already open descriptor: 6 = try without waiting, 8 = release
-flock_fd() { perl -e 'open(my $f, ">&=", $ARGV[0]+0) or die "berth: descriptor: $!\n"; exit(flock($f, $ARGV[1]+0) ? 0 : 1)' "$1" "$2"; }
+# flock on an already open descriptor: 6 = try without waiting, 2 = wait, 8 = release. With a path, the lock
+# only counts if the descriptor still is that file: a removed one would be held next to its replacement
+flock_fd() {
+  perl -e 'open(my $f, ">&=", $ARGV[0]+0) or die "berth: descriptor: $!\n"; flock($f, $ARGV[1]+0) or exit 1;
+    if (@ARGV > 2) { my @a = stat($f); my @b = stat($ARGV[2]); exit 1 unless @b && $a[0] == $b[0] && $a[1] == $b[1] }' "$@"
+}
 busy() { [ -e "$STATE/$1.lock" ] && ! (exec 6>>"$STATE/$1.lock"; flock_fd 6 6); }
 
 # ticket: a file holding the owner's name; empty = already served or abandoned.
@@ -294,11 +298,28 @@ waiting() { # is anyone alive in this queue?
   done
   return 1
 }
+# A device is asked for by id (queue dev-<id>) or by class (queue q-<class>): the order holds across both
+QUEUE="" MY_TICKET=""
+ahead() { # <lock>: does someone who asked earlier, in the other queue, wait for this device?
+  local id=${1#dev-} cls q t
+  cls=$(class_of "$id")
+  for q in "dev-$id" ${cls:+"q-$cls"}; do
+    [ "$q" != "$QUEUE" ] || continue
+    for t in "$STATE/$q".ticket.*; do
+      [[ ${t#"$STATE/$q".ticket.} < $MY_TICKET ]] || continue
+      # one that only takes the first resource does not hold the others
+      [ "$q" = "dev-$id" ] || [ ! -e "$STATE/$q.only.${t##*.}" ] || [ "$id" = "$(first_id "$cls")" ] || continue
+      alive "$t" && return 0
+    done
+  done
+  return 1
+}
 try_lock() { # <descriptor> <locks...>: take the first free one and leave it in TAKEN
   local fd=$1 l; shift
   for l in "$@"; do
+    case "$l" in dev-*) ahead "$l" && continue ;; esac
     eval "exec $fd>>\"\$STATE/\$l.lock\""
-    flock_fd "$fd" 6 && { TAKEN=$l; return 0; }
+    flock_fd "$fd" 6 "$STATE/$l.lock" && { TAKEN=$l; return 0; }
   done
   return 1
 }
@@ -367,6 +388,7 @@ take() {
   # the leading zero sorts an urgent ticket ahead without changing the time the dashboard reads
   when=${BERTH_TICKET:-${arrival:-$(now)}}
   ticket="$STATE/$q.ticket.$when.$$"
+  QUEUE=$q MY_TICKET="$when.$$"
   rm -f "$STATE/$q.only.$$" # leftover of an older process with the same number
   [ $# -eq 1 ] && : > "$STATE/$q.only.$$" # marked before the ticket appears
   echo "$OWNER" > "$ticket"
@@ -379,8 +401,7 @@ take() {
     [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
     sleep "$POLL"
   done
-  : > "$ticket"
-  rm -f "$STATE/$q.only.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
+  rm -f "$ticket" "$STATE/$q.only.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
   echo "$OWNER pid=$$ since=$(date '+%T')" > "$STATE/$TAKEN.owner"
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
@@ -421,7 +442,17 @@ wait_for_ide() {
 
 # ---------------------------------------------------------------- tool rules
 
-field() { sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//'; } # <file> <key>
+field() { # <file> <key>: its last value; spaces around the key and the value do not count. No programs: it runs a lot
+  local line rest v=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in "$2"*)
+      rest=${line#"$2"}; rest=${rest#"${rest%%[![:space:]]*}"}
+      case "$rest" in =*) v=${rest#=}; v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"} ;; esac ;;
+    esac
+  done 2>/dev/null <"$1"
+  [ -z "$v" ] || printf '%s\n' "$v"
+}
 
 definitions() { # <folder> <disabled key> <variable>: files in force, by name: project, then yours, then packaged
   local f n off seen=" " from
@@ -573,7 +604,7 @@ run_job() { # <build|run> [--sim x] -- command
       x=${x//\{jobs\}/$JOBS}
       export "$t=${!t:+${!t} }$x"
     done <<END
-$(sed -n 's/^env[[:space:]]*=[[:space:]]*//p' "$rule")
+$(sed -n 's/^[[:space:]]*env[[:space:]]*=[[:space:]]*//p' "$rule")
 END
     while IFS= read -r x; do # env_default=NAME=value (only if you have not set it)
       [ -n "$x" ] || continue
@@ -581,7 +612,7 @@ END
       case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
       [ -n "${!t:-}" ] || export "$t=${x//\{jobs\}/$JOBS}"
     done <<END
-$(sed -n 's/^env_default[[:space:]]*=[[:space:]]*//p' "$rule")
+$(sed -n 's/^[[:space:]]*env_default[[:space:]]*=[[:space:]]*//p' "$rule")
 END
     if should_append "$rule" "$@"; then
       local extra
@@ -603,6 +634,7 @@ END
   arrival=${BERTH_TICKET:-$(now)}
   if [ -z "$reserved" ]; then
     previous=""
+    local set_of
     local lock_options=${LOCK_OPTIONS:-$(every_rule_words lock_options)}
     for x in "$@"; do
       for t in $lock_options; do
@@ -613,7 +645,10 @@ END
     done
     [ -n "$rule" ] && x=$(field "$rule" exclusive) && [ -n "$x" ] && folder_locks="$folder_locks tool-$x"
     # always in the same order, so two requests never wait on each other
-    folder_locks=$(printf '%s\n' $folder_locks | sort -u | head -3)
+    folder_locks=$(printf '%s\n' $folder_locks | sort -u)
+    set_of=($folder_locks)
+    [ ${#set_of[@]} -le 3 ] || warn "only 3 output folders or tools can be locked at once: the rest is not protected"
+    folder_locks=${set_of[*]:0:3}
     fd=5
     for t in $folder_locks; do take $fd "$t" "$t"; fd=$((fd - 1)); done
   fi
@@ -675,6 +710,8 @@ END
       above "$l" || holds="$holds"$'\n'"$$ $STATE/$l"
     done
   fi
+  # the job has its own process group, so reading the terminal would suspend it, with the slot held
+  [ ! -t 0 ] || exec </dev/null
   set -m
   BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
   job=$!
@@ -854,8 +891,8 @@ start_watchdog() { # only one watchdog: if there is already one, the new one lea
 # ---------------------------------------------------------------- entry point
 
 prepare() { load; prepare_state; }
-# the name becomes part of file names and of the "owner pid=N" line: no slash or space
-owner_name() { printf '%s' "$1" | tr '/[:space:]' '-'; }
+# the name becomes part of file names and of the "owner pid=N" line: no slash, space or =
+owner_name() { printf '%s' "$1" | tr '/=[:space:]' '-'; }
 OWNER=$(owner_name "${BERTH_OWNER:-$(basename "$PWD")-$PPID}")
 python() { local script=$1; shift; exec python3 -I -B "$DIR/$script" "$@"; }
 
@@ -888,7 +925,7 @@ case "$cmd" in
     class=${1:?name the resource class}; OWNER=$(owner_name "${2:?give your name}")
     check_resource "$class"
     number minutes "${3:-15}" 1 15
-    hold_reservation run 0 "${3:-15}" "$class"; id=$(cat "$STATE/active.$OWNER.run")
+    hold_reservation run 0 "$NUM" "$class"; id=$(cat "$STATE/active.$OWNER.run")
     hint=$(device_command "$id" start_hint)
     [ -z "$hint" ] || warn "start it with: $hint"
     echo "$id" ;;
