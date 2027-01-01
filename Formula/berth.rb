@@ -34,6 +34,7 @@ class Berth < Formula
     ENV["BERTH_STATE"] = testpath/"state"
     ENV["BERTH_CONFIG"] = testpath/"conf"
     ENV["BERTH_WATCHDOG"] = "0"
+    ENV["BERTH_CODE"] = testpath/"code"
     assert_match version.to_s, shell_output("#{bin}/berth version")
     assert_match "build: free", shell_output("#{bin}/berth status")
     system bin/"berth", "build", "--", "true"
