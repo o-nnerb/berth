@@ -206,6 +206,39 @@ Things to know:
 - Code signing, provisioning and dependencies are whatever that machine has.
 - Ctrl+C here stops the job there. The other machine needs free disk space (`remote_min_disk_gb`, 10 by default).
 
+## Disks
+
+Builds can write what they generate on another disk, such as an external one. Without disks, nothing changes.
+
+```bash
+mkdir -p /Volumes/Data/berth && berth disk add data /Volumes/Data/berth --min-free 50 --max 300 --purge-after 72
+```
+
+```bash
+mkdir -p ~/Library/Caches/berth && berth disk add internal ~/Library/Caches/berth
+```
+
+A job writes on the first disk, in the order they were added, that is there and has `--min-free` GB free (your disk risk limit, if not given). If none does, each tool writes where it always did, with a warning. The code is not copied.
+
+Each folder you run from gets its own, `<disk>/berth-cache/<project>/<folder>-<number>`, so the next build finds the last one.
+
+| Tool | What goes to the disk |
+| --- | --- |
+| `xcodebuild` with `-scheme` | `-derivedDataPath`, for builds and `test-without-building` |
+| `swift build` and `swift test` | `--scratch-path` |
+| `cargo` | `CARGO_TARGET_DIR`, unless you set it or `CARGO_BUILD_TARGET_DIR`; it wins over `.cargo/config.toml` |
+
+An option you pass yourself wins. Anything that looks for results in `.build`, `target` or Xcode's DerivedData has to look on the disk instead: write `{disk}` (the job's folder) or `{dd}` (its `DerivedData`) in the command and berth fills in the path.
+
+- `--disk <name>` picks one, and fails if it is not there or is full. `--disk none` leaves the tool alone. Commands that only ask something, and `xcodebuild` without `-scheme`, are never redirected.
+- `test-without-building` follows the last build from the same folder: to its disk, even if that filled up since, or to the tool's own folder. If that disk is not there, it fails.
+- A `${dd}` of your script is left alone. With `--on`, the other machine uses its own disks, and `{dd}` is the folder of the remote copy.
+- **External disks on macOS:** the system asks before a program reads another volume, and a test runner cannot show the question. If tests built there fail to load ("the executable couldn't be located"), give Xcode Full Disk Access in System Settings > Privacy & Security.
+- Which commands are redirected is set in the [tool rules](#tool-rules): `disk`, `disk_env`, `disk_folder`, `disk_when`, `disk_unless` and `disk_present`.
+- Gradle, Maven and the others keep their own folders.
+
+**Purge** is off unless a disk has `--purge-after <hours>` (folders no job has used for that long) or `--max <GB>` (the least recently used go first). The watchdog then runs it once an hour. `berth disk purge` lists what would go and `berth disk purge --delete` deletes it. It only deletes folders berth made under `berth-cache`, and never one a job holds.
+
 ## Settings
 
 `berth config` lists everything in effect.

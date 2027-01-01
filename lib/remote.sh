@@ -64,6 +64,7 @@ remote_job() { # <build|run> <machine> [--sim x] -- command
   local lane=$1 machine=$2 key home base src data x script quoted="" resource="" min rc ssh_job
   shift 2
   if [ "${1:-}" = --sim ]; then resource="--sim $(printf %q "$2")"; shift 2; fi
+  if [ "${1:-}" = --disk ]; then resource="$resource --disk $(printf %q "$2")"; shift 2; fi # its disks, over there
   [ "${1:-}" = -- ] && shift
   [ $# -gt 0 ] || die "missing command"
   check_folder

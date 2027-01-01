@@ -5,6 +5,7 @@
 # Unquoted expansions in this file are on purpose (lists of ids, options and rule patterns).
 # shellcheck disable=SC2046,SC2064,SC2174,SC2206,SC2254
 set -u
+shopt -u patsub_replacement 2>/dev/null # bash 5.2: an & in ${x//a/$b} is just an &
 VERSION=1.1.1
 DIR=$(cd -P "$(dirname "$0")" && pwd)
 SELF=$DIR/berth-core.sh
@@ -40,6 +41,8 @@ Berth: a local queue for builds, tests and shared resources.
   berth cleanup [--delete | --rules]                         without --delete it only lists
   berth instructions                                         the CLAUDE.md text
   berth project [list | add <name> [--jobs-use <project>] | rm <name>]
+  berth disk [list | add <name> <folder> | rm <name> | purge [--delete]]
+                       where builds write what they generate; build|run [--disk <name>|none]
   berth version
 
 berth --project <name> <command> (or BERTH_PROJECT=<name>) uses that project's own queue.
@@ -654,6 +657,7 @@ rule_env() { # gives the job those variables, once. Uses run_job's
   local x t
   [ -z "$env_done" ] || return 0
   env_done=1
+  [ -z "$disk_env" ] || export "$disk_env"
   while IFS= read -r x; do # env=NAME=value (appended to whatever is there)
     [ -n "$x" ] || continue
     t=${x%%=*}; x=${x#*=}
@@ -673,10 +677,129 @@ $env_unset
 END
   return 0
 }
+# ---------------------------------------------------------------- disks
+
+disks_file() { echo "${BERTH_ROOT_CONFIG:-$CONF}/disks"; }
+disk_names() { [ ! -f "$(disks_file)" ] || sed -n 's/^\([A-Za-z][A-Za-z0-9_-]*\)[[:space:]]*=.*/\1/p' "$(disks_file)"; }
+disk_folder() { [ ! -f "$(disks_file)" ] || field "$(disks_file)" "$1"; }
+disk_usable() { # <name>: there, writable and with room left
+  local d min free
+  d=$(disk_folder "$1")
+  [ -n "$d" ] && [ -d "$d" ] && [ -w "$d" ] || return 1
+  min=$(disk_folder "$1.min_free_gb")
+  number min_free "${min:-$DISK_RISK}" 0 "$DISK_RISK"; min=$NUM
+  free=$(df -Pk "$d" | awk 'NR==2{printf "%d\n", $4 / 1048576}')
+  [ "${free:-0}" -ge "$min" ]
+}
+matches() { # <rule> <field> <arguments...>: one of the arguments matches one of the field's patterns
+  local patterns p x
+  read -ra patterns <<<"$(field "$1" "$2")"
+  shift 2
+  for p in ${patterns[@]+"${patterns[@]}"}; do for x in "$@"; do case "$x" in $p) return 0 ;; esac; done; done
+  return 1
+}
+# a {disk} or {dd} of berth's, not the ${dd} of a script
+unshell() { local t=$1; t=${t//\$\{disk\}/}; echo "${t//\$\{dd\}/}"; }
+fill_disk() { # <argument>: its placeholders, filled in FILLED
+  local x=$1 keep=$'\001'
+  x=${x//\$\{dd\}/${keep}d}; x=${x//\$\{disk\}/${keep}k}
+  x=${x//\{dd\}/$disk_root/DerivedData}; x=${x//\{disk\}/$disk_root}
+  x=${x//${keep}d/\$\{dd\}}; FILLED=${x//${keep}k/\$\{disk\}}
+}
+# Chooses where this job writes and sets disk_args, its arguments after that. Uses run_job's.
+pick_disk() { # <lane> <arguments...>
+  local lane=$1 asked="" inject="" name="" x f t folder key
+  shift
+  disk_args=("$@")
+  if [ -z "$(disk_names)" ]; then # without disks nothing changes
+    case "$disk_want" in ''|none) return 0 ;; *) die "unknown disk '$disk_want' (berth disk)" ;; esac
+  fi
+  case "$(unshell "$*")" in *'{disk}'*|*'{dd}'*) asked=1 ;; esac
+  [ -z "$disk_want" ] || [ "$disk_want" = none ] || [ -n "$(disk_folder "$disk_want")" ] || die "unknown disk '$disk_want' (berth disk)"
+  if [ -n "$rule" ] && { [ -n "$(field "$rule" disk)" ] || [ -n "$(field "$rule" disk_env)" ]; }; then
+    inject=1
+    matches "$rule" disk_unless "$@" && inject=""
+    [ -z "$(field "$rule" disk_when)" ] || matches "$rule" disk_when "$@" || inject=""
+  fi
+  [ -n "$asked$inject" ] || return 0
+  key=$(printf %s "$PWD" | cksum | cut -d' ' -f1)
+  # where the last build from this folder wrote: what runs tests looks there
+  [ -z "$inject" ] || disk_note="$STATE/last-disk.$key"
+  if [ "$disk_want" = none ]; then
+    [ -z "$asked" ] || die "{disk} and {dd} need a disk, and this asks for none"
+    return 0
+  fi
+  if [ -n "$disk_want" ]; then
+    disk_usable "$disk_want" || die "disk '$disk_want' is not there or is full"
+    name=$disk_want
+  else
+    if [ "$lane" = run ] && [ -f "$STATE/last-disk.$key" ]; then
+      read -r x <"$STATE/last-disk.$key"
+      [ "$x" != none ] || return 0 # it was built in the tool's own folder
+      folder=$(disk_folder "$x")
+      if [ -n "$folder" ]; then
+        [ -d "$folder" ] || die "the build from this folder is on disk '$x', which is not there: plug it in, or build again"
+        name=$x # even if that disk got full since
+      fi
+    fi
+    if [ -z "$name" ]; then for x in $(disk_names); do disk_usable "$x" && { name=$x; break; }; done; fi
+  fi
+  if [ -z "$name" ]; then
+    [ -z "$asked" ] || die "no disk is available for {disk}: berth disk shows them"
+    warn "no disk is available, using the tool's own folder (berth disk)"
+    return 0
+  fi
+  disk_name=$name
+  x=${PWD##*/}; x=${x#"${x%%[!.]*}"} # a name starting with a dot would be hidden from the purge
+  disk_root="$(disk_folder "$name")/berth-cache/$PROJECT/$(printf %s "$x" | tr -c 'A-Za-z0-9._-' '-')-$key"
+  disk_args=()
+  for x in "$@"; do fill_disk "$x"; disk_args+=("$FILLED"); done
+  [ -n "$inject" ] || return 0
+  local sub words=() args=() added=""
+  sub=$(field "$rule" disk_folder); sub=$disk_root/${sub:-build}
+  x=$(field "$rule" disk_env) # NAME=value, only if you have not set it
+  if [ -n "$x" ]; then
+    t=${x%%=*}
+    for f in $t $(field "$rule" disk_env_unless); do [ -z "${!f:-}" ] || t=""; done
+    [ -z "$t" ] || { disk_env=$x; disk_env=${disk_env//\{folder\}/$sub}; }
+  fi
+  x=$(field "$rule" disk)
+  [ -n "$x" ] || return 0
+  for f in $(field "$rule" disk_present); do has_flag "$f" "$@" && return 0; done
+  read -ra words <<<"$x"
+  words=("${words[@]//\{folder\}/$sub}")
+  [ "$lane" != run ] || disk_unlocked=$sub # tests only read the build: on two simulators they run together
+  if [ "$(field "$rule" jobs_position)" = after_action ]; then
+    for t in "${disk_args[@]}"; do
+      args+=("$t")
+      [ -z "$added" ] && case " $(field "$rule" actions) " in *" $t "*) args+=("${words[@]}"); added=1 ;; esac
+    done
+    disk_args=("${args[@]}")
+  else
+    disk_args+=("${words[@]}")
+  fi
+}
+hold_disk() { # the folder, with a shared lock on its marker for as long as the job lives: a purge leaves it alone
+  [ -n "$disk_root" ] || return 0
+  local marker=$disk_root/.berth-cache tries=0
+  # taken before queueing: nothing is held yet if the disk turns out to be unusable
+  until mkdir -p "$disk_root" 2>/dev/null && { exec 7>>"$marker"; } 2>/dev/null && flock_fd 7 1 "$marker"; do
+    tries=$((tries + 1)) # a purge may have taken the folder away just now
+    [ $tries -lt 20 ] || die "cannot use $disk_root: is the disk there, and does it support file locks?"
+    sleep 0.1
+  done
+  touch -c "$marker"
+}
+note_disk() { # for a build: where its tests will find it
+  [ -z "$disk_note" ] || [ "$LANE" != build ] || echo "${disk_name:-none}" >"$disk_note"
+}
+
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
   LANE=$lane
   local device="" class="" locks="" reserved="" folder_locks="" env_done="" env_add="" env_unset="" prog rule allowed reason pattern x previous t fd
+  local disk_want="" disk_args=() disk_root="" disk_env="" disk_name="" disk_note="" disk_unlocked=""
+  if [ "${1:-}" = --disk ]; then disk_want=$2; shift 2; fi
   if [ "${1:-}" = --sim ]; then
     class=$2; shift 2
     check_resource "$class"
@@ -730,6 +853,9 @@ run_job() { # <build|run> [--sim x] -- command
     fi
   fi
 
+  pick_disk "$lane" "$@"
+  set -- "${disk_args[@]}"
+
   # every refusal comes before the check answers, or a request would move and then be lost
   rule_env_read
   [ "$lane" != run ] || reservation_serves "$class"
@@ -739,6 +865,7 @@ run_job() { # <build|run> [--sim x] -- command
     no_second_device "$class" "$locks"
   fi
   [ -z "$_berth_check" ] || exit 0 # accepted: nothing was taken or written so far
+  hold_disk
   # whoever already reserved the resource uses their own reservation, and only for what it holds
   local mark="$STATE/active.$OWNER.run" held="" use="$STATE/user.$OWNER.$$"
   if [ "$lane" = run ] && reservation_alive "$mark"; then
@@ -757,7 +884,7 @@ run_job() { # <build|run> [--sim x] -- command
     for x in "$@"; do
       for t in $lock_options; do
         # with {udid} in the path each resource has its own folder, and the resource lock already separates them
-        [ "$previous" = "$t" ] && case "$x" in *'{udid}'*|*'{id}'*) ;; *) folder_locks="$folder_locks dir-$(printf %s "$(real_path "$x")" | cksum | cut -d' ' -f1)" ;; esac
+        [ "$previous" = "$t" ] && [ "$x" != "$disk_unlocked" ] && case "$x" in *'{udid}'*|*'{id}'*) ;; *) folder_locks="$folder_locks dir-$(printf %s "$(real_path "$x")" | cksum | cut -d' ' -f1)" ;; esac
       done
       previous=$x
     done
@@ -805,6 +932,7 @@ run_job() { # <build|run> [--sim x] -- command
   # the note of a wait between projects: empty, it counts for nothing (the watchdog removes it later)
   [ -z "$_berth_moved" ] || [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || : > "$BERTH_ROOT_STATE/waits/wait.$$"
   rule_env # after the waits, so a request that moves does not take the variables along
+  note_disk
   [ "$lane" = build ] && wait_for_ide
   disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
   [ "$lane" = run ] && export BERTH_NO_BUILD=1
@@ -851,7 +979,7 @@ run_job() { # <build|run> [--sim x] -- command
         kill -TERM -- "-$job"; wait_group $job; break
       fi
       sleep 1
-    done ) 3>&- 4>&- 5>&- 8>&- 9>&- &
+    done ) 3>&- 4>&- 5>&- 7>&- 8>&- 9>&- &
   timer=$!
   set +m
   # a signal that came while the job was being made may not have reached it: send it again, and insist
@@ -867,6 +995,7 @@ run_job() { # <build|run> [--sim x] -- command
   fi
   kill -- -$timer 2>/dev/null
   rm -f "$STATE/job.$$"
+  [ -z "$disk_root" ] || { touch -c "$disk_root/.berth-cache"; exec 7>&-; } # its age counts from here
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$(($(date +%s) - start))" "$rc" "$what" >> "$STATE/history.tsv"
   if [ -z "$reserved" ]; then
     [ -z "$device" ] || above "dev-$device" || tidy "$device"
@@ -1045,20 +1174,21 @@ case "$cmd" in
 esac
 case "$cmd" in
   build|run)
-    machine="" class=""
+    machine="" class="" disk=""
     while :; do
       case "${1:-}" in
         --on) machine=${2:?name the machine (berth remote list)}; shift 2 ;;
+        --disk) disk=${2:?name the disk (berth disk list)}; shift 2 ;;
         --sim|--resource) class=${2:?name the class or id of the resource}; shift 2 ;;
         *) break ;;
       esac
     done
     prepare
     if [ -n "$machine" ]; then
-      . "$DIR/remote.sh"; remote_job "$cmd" "$machine" ${class:+--sim "$class"} "$@"
+      . "$DIR/remote.sh"; remote_job "$cmd" "$machine" ${class:+--sim "$class"} ${disk:+--disk "$disk"} "$@"
     else
       [ -n "$_berth_check" ] || start_watchdog
-      run_job "$cmd" ${class:+--sim "$class"} "$@"
+      run_job "$cmd" ${disk:+--disk "$disk"} ${class:+--sim "$class"} "$@"
     fi ;;
   reserve)
     prepare; start_watchdog
@@ -1081,6 +1211,7 @@ case "$cmd" in
   config|resource|rule) TOLERATE=1; load; python manage.py "$cmd" "$@" ;;
   dashboard) prepare; python dashboard.py "$@" ;;
   cleanup) prepare; python cleanup.py "$@" ;;
+  disk|disks) prepare; python disks.py "$@" ;;
   init) python claude_code.py init "$@" ;;
   project|projects) prepare; python projects.py "$@" ;;
   hook) python claude_code.py hook "$@" ;; # runs on every shell command: no configuration loading here
