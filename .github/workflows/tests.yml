@@ -19,3 +19,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: /usr/bin/python3 -B -m unittest discover -s tests
+
+  coverage:
+    # apart from the tests above, which run without anything watching them
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # Codecov takes this instead of a stored token
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure every python3 process
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-coverage
+          printf 'import os, coverage; os.environ.setdefault("COVERAGE_PROCESS_START", "%s"); coverage.process_startup()\n' "$PWD/.coveragerc" |
+            sudo tee /usr/lib/python3/dist-packages/zz_berth_coverage.pth >/dev/null
+      - name: Run the tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash" "$RUNNER_TEMP/python"
+          COVERAGE_BASH_DIR="$RUNNER_TEMP/bash" BASH_ENV="$PWD/ci/bash_env.sh" BERTH_COVERAGE_DATA="$RUNNER_TEMP/python/data" \
+            /usr/bin/python3 -B -m unittest discover -s tests
+      - name: Reports
+        run: |
+          export BERTH_COVERAGE_DATA="$RUNNER_TEMP/python/data"
+          /usr/bin/python3 -m coverage combine
+          /usr/bin/python3 -m coverage report
+          /usr/bin/python3 -m coverage xml -o python.xml
+          /usr/bin/python3 ci/bash_coverage.py "$RUNNER_TEMP/bash" bash.xml
+      - uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: python.xml,bash.xml
+          disable_search: true
+          fail_ci_if_error: false
