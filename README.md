@@ -6,7 +6,7 @@
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A local queue for builds, tests and shared resources, for several sessions (people, agents, scripts) on the same machine, macOS or Linux. A *berth* is a ship's place at the quay: each one waits its turn.
+A local queue for work that has to take turns, for several sessions (people, agents, scripts) on the same machine, macOS or Linux: builds and tests, and also anything only so many may do at once, such as publishing a release or writing to a shared folder. A *berth* is a ship's place at the quay: each one waits its turn.
 
 Too much parallelism freezes the machine and ends up slower than running one after another. Berth keeps a fixed number of slots, serves them in arrival order and gives each simulator, emulator, port or database one owner at a time.
 
@@ -139,6 +139,20 @@ Cancelling berth (Ctrl+C, `TERM`) or reaching `timeout_min` sends `TERM` to the 
 
 A command without `{udid}`/`{id}` is only served on the first resource of the class, because there may be a fixed id inside it.
 
+### A queue of your own
+
+A [resource class](#resources) is a queue under a name you choose. Give it as many ids as may run at once:
+
+```bash
+berth resource add publish p1
+```
+
+```bash
+berth run --resource publish -- ./publish.sh
+```
+
+Whoever asks next waits for the id, in arrival order, and `status` lists the class. The job also takes a `run` slot, as every `run` does, so raise `run_slots` if such work should not wait behind tests.
+
 ## Claude Code
 
 Inside a project:
@@ -262,12 +276,12 @@ berth config set disk_risk_gb 30
 | `build_slots`, `run_slots` | 1 for every 5 cores and 16 GB, from 1 to 4 |
 | `jobs` | cores ÷ build slots, limited by memory |
 | `timeout_min` | 60 (stops the job) |
-| `command_timeout_s` | 300 (stops a device or `before.`/`after.` command) |
+| `command_timeout_s` | 300 (stops a device, `before.`/`after.` or event command) |
 | `disk_risk_gb` | 20 |
 | `disk_target_gb`, `disk_critical_gb` | twice and half the risk |
 | `port`, `notify`, `wait_for_ide` | 8770, 1, 1 |
 | `lock_options` | what the tool rules say (`-derivedDataPath`); yours replaces them: `-derivedDataPath --outDir` |
-| `disabled_rules` | empty |
+| `disabled_rules`, `disabled_events` | empty |
 | `remote_min_disk_gb` | 10 |
 | `cleanup`, `cleanup_root` | 0, empty |
 
@@ -359,6 +373,24 @@ guard=build
 
 The rule is chosen by the name of the program you give the queue. In `npm run build` the program is `npm`: to limit what it calls inside, use `env` or `"$BERTH_JOBS"` in the script.
 
+## Events
+
+A command of yours for something that happened, in `~/.config/berth/events/`, one `.conf` file each:
+
+```
+on=finished alert
+command=echo "$BERTH_EVENT $BERTH_EVENT_TEXT" >> ~/berth-events.log
+```
+
+| Event | When | Variables |
+|---|---|---|
+| `finished` | a job ended, well or not, and nothing is held any more | `BERTH_EVENT_LANE`, `_OWNER`, `_SECONDS`, `_RC`, `_TEXT` (the program) |
+| `alert` | the watchdog found something new | `BERTH_EVENT_TEXT` |
+
+Events only watch: nothing waits for them, and their output (in `events.log`, in the state folder) and exit status change nothing. One that does not return in `command_timeout_s` is stopped. `berth` commands inside them make no events. `$dir` is the folder of the `.conf`, for a script kept next to it. `berth config set disabled_events <name>` turns one off. A job killed with `kill -9` on `berth` reports no end, and with `--on` the events are those of the other machine.
+
+The commands run as you. They are read only from your configuration folder, never from a project's repository; `status` says when that folder is not the usual one.
+
 ## Device kinds
 
 What berth does with a simulator or emulator is not in its code: each kind is a `.conf` file in `share/devices/`. Yours go in `~/.config/berth/devices/`; one with the same name replaces the packaged one, and a new name adds a kind. So a new SDK, or one installed somewhere else, needs no new version of berth.
@@ -390,7 +422,7 @@ berth resource add headset hmd-1
 | `shared_note` | printed by `setup` when it adds devices of this kind |
 | `process`, `process_child` | regular expressions, with `{id}` and `{port}`, for the processes whose CPU shows the job is alive |
 
-Commands receive `$id`, `$port` (what follows the last `-`) and `$name`. They run as you: treat the file like a script. `berth config set disabled_devices <name>` turns a kind off.
+Commands receive `$id`, `$port` (what follows the last `-`), `$name` and `$dir` (the folder of the `.conf`, for a script kept next to it). They run as you: treat the file like a script. `berth config set disabled_devices <name>` turns a kind off.
 
 To use an Android SDK in another folder, `ANDROID_HOME` is enough.
 
