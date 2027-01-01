@@ -62,6 +62,19 @@ class Reservation(Sandbox):
         os.utime(self.mark(), (1, 1))
         self.wait_for(lambda: self.free('ipad'), 'the reservation to expire')
 
+    def test_a_release_in_the_middle_of_the_expiry_check_is_not_undone(self):
+        # the mark goes away just as the guardian looks at its age, which then reads as expired
+        self.fake('find', 'if [ -e "$GATES/vanish" ] && [ "${1##*/}" = active.me.run ]; then mv "$1" "$GATES/gone"; fi\n'
+                          'exec /usr/bin/find "$@"\n')
+        self.reserve('ipad', 'me')
+        self.launch('me', 'run', '--sim', 'ipad', '--', *self.job('a', '{udid}')), self.wait_start('a')
+        self.open_gate('vanish')
+        self.wait_for(lambda: os.path.exists(f'{self.gates}/gone'), 'the release')
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(self.mark()))
+        self.open_gate('a')
+        self.wait_for(lambda: self.free('ipad'), 'the device to be free')
+
     def test_released_during_a_job_the_device_waits_for_the_job(self):
         self.reserve('ipad', 'me')
         self.launch('me', 'run', '--sim', 'ipad', '--', *self.job('a', '{udid}')), self.wait_start('a')

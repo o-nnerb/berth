@@ -10,6 +10,11 @@ DIR=$(cd -P "$(dirname "$0")" && pwd)
 SELF=$DIR/berth-core.sh
 CONF=${BERTH_CONFIG:-$HOME/.config/berth}
 RESOURCES=${BERTH_RESOURCES:-$CONF/resources}
+CHECK=""
+if [ "${1:-}" = _check ]; then CHECK=1; shift; fi # would this request be accepted? answers before taking anything
+ASKED=("$@")
+MOVED=${BERTH_MOVED:-} # "<time of the request> <owner> <copies it left>", from the version it was waiting in
+unset BERTH_MOVED
 
 die() { echo "berth: $*" >&2; exit 2; }
 warn() { echo "berth: $*" >&2; }
@@ -324,10 +329,12 @@ ahead() { # <lock>: does someone who asked earlier, in the other queue, wait for
 }
 try_lock() { # <descriptor> <locks...>: take the first free one and leave it in TAKEN
   local fd=$1 l; shift
+  OPENED=""
   for l in "$@"; do
     case "$l" in dev-*) ahead "$l" && continue ;; esac
     eval "exec $fd>>\"\$STATE/\$l.lock\""
-    flock_fd "$fd" 6 "$STATE/$l.lock" && { TAKEN=$l; return 0; }
+    flock_fd "$fd" 6 "$STATE/$l.lock" && { TAKEN=$l OPENED=""; return 0; }
+    OPENED=$fd
   done
   return 1
 }
@@ -385,35 +392,92 @@ waiting_from() { # <queue>: called while waiting; refuses a wait that would neve
 
 now() { echo "${BERTH_URGENT:+0}$(perl -MTime::HiRes=time -e 'printf "%017.6f", time')"; }
 LANE="" # build or run; empty for the lock of a remote copy
+SETTLED="" # has a resource: it was prepared for this job, which stays in this version
 arrival="" # time of the request: it counts for all its locks, so waiting for one does not lose the place in others
+HELD="" # "descriptor:lock" for each lock taken, what a newer version receives
+PREV="" # the same, as received from the version the request was waiting in
+OPENED="" # descriptor opened by a try that did not get the lock
+drop_others() { # <locks wanted, in order>: lets go of the received locks that are not wanted in the same place
+  local held fd place broken="" keep=""
+  for held in $PREV; do
+    fd=${held%%:*}; place=$((6 - fd)) # descriptor 5 is the first lock, 4 the second, 3 the third
+    # after the first difference all go: holding a later lock while waiting for an earlier one could deadlock
+    if [ -z "$broken" ] && [ "${!place:-}" = "${held#*:}" ]; then keep="$keep $held"
+    else broken=1; release "$fd" "${held#*:}"; eval "exec $fd>&-"
+    fi
+  done
+  PREV=$keep
+}
+keep_only() { # <ticket or nothing>: drops this process's other tickets, left by the version it moved from
+  local t
+  for t in "$STATE"/*.ticket.*.$$; do [ "$t" = "$1" ] || rm -f "$t"; done
+}
+MOVE=1 # the hand-over below and the format of the state; bin/berth of the new version says which ones it takes
+copy=${DIR%/lib}
+SKIP=" ${copy##*/} " # the copies this request already ran or refused: it goes to each at most once
+move_on() { # <time of the request>: a newer install goes on with this request: same process, place and locks
+  local code=${DIR%/*/lib} name takes new why
+  [ -z "$SETTLED$CHECK" ] && [ -e "$code/.current" ] && read -r name takes <"$code/.current" || return 0
+  case "$name" in ''|*/*) return 0 ;; esac
+  case "$SKIP" in *" $name "*) return 0 ;; esac
+  case " $takes " in *" $MOVE "*) ;; *) return 0 ;; esac
+  new=$code/$name
+  SKIP="$SKIP$name "
+  if ! why=$(COMMAND_TIMEOUT=20; BERTH_OWNER=$OWNER limited "the check of $name" "$new/lib/berth-core.sh" _check "${ASKED[@]}" 2>&1 </dev/null); then
+    warn "$name does not take this request, which stays in v$VERSION: $(tail -1 <<<"$why")"; return 0
+  fi
+  local list=${HELD# }
+  list=${list// /,}
+  [ -z "$OPENED" ] || eval "exec $OPENED>&-" # not held: it must not arrive looking as if it were
+  export BERTH_MOVED="$1 $OWNER ${list:--}$SKIP"
+  shopt -s execfail
+  exec "$new/lib/berth-core.sh" "${ASKED[@]}"
+  unset BERTH_MOVED
+}
+put() { # <file> <line>: a file that is there (the request moved here) is replaced whole, never seen empty
+  if [ -n "$MOVED" ] && [ -e "$1" ]; then echo "$2" > "$STATE/.new.$$" && mv -f "$STATE/.new.$$" "$1"
+  else echo "$2" > "$1"
+  fi
+}
 # take <descriptor> <queue> <locks that serve...>: wait for the turn
 take() {
   local fd=$1 q=$2 when ticket told="" l; shift 2
-  DECLARED=""
+  DECLARED="" OPENED=""
   [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || rm -f "$BERTH_ROOT_STATE/waits/wait.$$" # of an older process
   # a reservation outlives the job that asks for it, so it cannot use what the job holds
   if [ -z "${OUTLIVES:-}" ]; then
     for l in "$@"; do above "$l" && { TAKEN=$l; return 0; }; done
   fi
+  # moved here with this lock already held: before the queue, where an urgent request would wait for it in turn
+  case " $PREV " in *" $fd:$1 "*)
+    if flock_fd "$fd" 6 "$STATE/$1.lock"; then
+      TAKEN=$1 HELD="$HELD $fd:$1"
+      echo "$OWNER pid=$$ since=$(date '+%T') v$VERSION" > "$STATE/$1.owner"; return 0
+    fi ;;
+  esac
   # the leading zero sorts an urgent ticket ahead without changing the time the dashboard reads
   when=${BERTH_TICKET:-${arrival:-$(now)}}
   ticket="$STATE/$q.ticket.$when.$$"
   QUEUE=$q MY_TICKET="$when.$$"
   rm -f "$STATE/$q.only.$$" # leftover of an older process with the same number
   [ $# -eq 1 ] && : > "$STATE/$q.only.$$" # marked before the ticket appears
-  case "$q" in q-*) echo "$*" > "$STATE/$q.for.$$" ;; esac
-  echo "$OWNER v$VERSION" > "$ticket" # what status shows: who waits, and with which berth
+  case "$q" in q-*) put "$STATE/$q.for.$$" "$*" ;; esac
+  put "$ticket" "$OWNER v$VERSION"
   while :; do
     if first_in_line "$q" "$ticket"; then try_lock "$fd" "$@" && break
     # someone who only takes the first one does not hold the other resources back from those behind
     elif [ $# -gt 1 ] && first_in_line "$q" "$ticket" flex; then try_lock "$fd" "${@:2}" && break
     fi
     waiting_from "$q"
+    [ -s "$ticket" ] || put "$ticket" "$OWNER v$VERSION" # emptied by a watchdog that took this process for dead
+    [ -z "$MOVED" ] || [ -n "$told" ] || keep_only "$ticket"
+    move_on "$when"
     [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
     sleep "$POLL"
   done
   rm -f "$ticket" "$STATE/$q.only.$$" "$STATE/$q.for.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
   echo "$OWNER pid=$$ since=$(date '+%T') v$VERSION" > "$STATE/$TAKEN.owner"
+  HELD="$HELD $fd:$TAKEN" OPENED=""
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
 release() {
@@ -558,10 +622,44 @@ wait_group() { # <process group>: it was told to stop; after KILL_AFTER seconds 
 
 real_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; } # it may not exist yet
 
+reservation_serves() { # <class or nothing>: refuses a resource that is not the one this owner reserved
+  local mark="$STATE/active.$OWNER.run" held
+  [ -n "$1" ] && reservation_alive "$mark" || return 0
+  held=$(cat "$mark" 2>/dev/null)
+  serves "$held" "$1" || die "you hold a reservation of $held, which is not '$1': release it first (berth release $OWNER)"
+}
+no_second_device() { # <class> <locks that would serve>: a job that holds a device does not get another one
+  local l mine=""
+  for l in $2; do above "$l" && mine=1; done
+  l=$(locks_above 'dev-*' | head -1)
+  [ -n "$mine" ] || [ -z "$l" ] || die "this job runs inside one that holds ${l#dev-}, which is not '$1': a second device could deadlock"
+}
+rule_env() { # the variables the rule gives the job, once. Uses run_job's $rule
+  local x t
+  [ -n "$rule" ] && [ -z "$env_done" ] || return 0
+  env_done=1
+  while IFS= read -r x; do # env=NAME=value (appended to whatever is there)
+    [ -n "$x" ] || continue
+    t=${x%%=*}; x=${x#*=}
+    case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
+    x=${x//\{jobs\}/$JOBS}
+    export "$t=${!t:+${!t} }$x"
+  done <<END
+$(sed -n 's/^[[:space:]]*env[[:space:]]*=[[:space:]]*//p' "$rule")
+END
+  while IFS= read -r x; do # env_default=NAME=value (only if you have not set it)
+    [ -n "$x" ] || continue
+    t=${x%%=*}; x=${x#*=}
+    case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
+    [ -n "${!t:-}" ] || export "$t=${x//\{jobs\}/$JOBS}"
+  done <<END
+$(sed -n 's/^[[:space:]]*env_default[[:space:]]*=[[:space:]]*//p' "$rule")
+END
+}
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
   LANE=$lane
-  local device="" class="" locks="" reserved="" folder_locks="" prog rule allowed reason pattern x previous t fd
+  local device="" class="" locks="" reserved="" folder_locks="" env_done="" prog rule allowed reason pattern x previous t fd
   if [ "${1:-}" = --sim ]; then
     class=$2; shift 2
     check_resource "$class"
@@ -608,23 +706,6 @@ run_job() { # <build|run> [--sim x] -- command
         fi
       fi
     fi
-    while IFS= read -r x; do # env=NAME=value (appended to whatever is there)
-      [ -n "$x" ] || continue
-      t=${x%%=*}; x=${x#*=}
-      case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
-      x=${x//\{jobs\}/$JOBS}
-      export "$t=${!t:+${!t} }$x"
-    done <<END
-$(sed -n 's/^[[:space:]]*env[[:space:]]*=[[:space:]]*//p' "$rule")
-END
-    while IFS= read -r x; do # env_default=NAME=value (only if you have not set it)
-      [ -n "$x" ] || continue
-      t=${x%%=*}; x=${x#*=}
-      case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
-      [ -n "${!t:-}" ] || export "$t=${x//\{jobs\}/$JOBS}"
-    done <<END
-$(sed -n 's/^[[:space:]]*env_default[[:space:]]*=[[:space:]]*//p' "$rule")
-END
     if should_append "$rule" "$@"; then
       local extra
       read -ra extra <<<"$(field "$rule" append)"
@@ -632,17 +713,26 @@ END
     fi
   fi
 
+  # every refusal comes before the check answers, or a request would move and then be lost
+  (rule_env) || exit 2 # a bad rule fails here, not after the wait with the resource held
+  [ "$lane" != run ] || reservation_serves "$class"
+  if [ -n "$class" ] && [ -n "${BERTH_HOLDS:-}" ] && ! { [ "$lane" = run ] && reservation_alive "$STATE/active.$OWNER.run"; }; then
+    locks=$(locks_for "$class")
+    case "$*" in *'{udid}'*|*'{id}'*) ;; *) locks=${locks%%$'\n'*} ;; esac
+    no_second_device "$class" "$locks"
+  fi
+  [ -z "$CHECK" ] || exit 0 # accepted: nothing was taken or written so far
   # whoever already reserved the resource uses their own reservation, and only for what it holds
   local mark="$STATE/active.$OWNER.run" held="" use="$STATE/user.$OWNER.$$"
   if [ "$lane" = run ] && reservation_alive "$mark"; then
     held=$(cat "$mark" 2>/dev/null)
-    [ -z "$class" ] || serves "$held" "$class" || die "you hold a reservation of $held, which is not '$class': release it first (berth release $OWNER)"
+    reservation_serves "$class" # again: it may have been made while waiting
     echo "$held" > "$use.tmp" && mv "$use.tmp" "$use" # the reservation is not dropped while this job lives
     if [ -e "$mark" ]; then reserved=1; else rm -f "$use"; fi
   fi
 
   # Folder and tool locks come before the resource: waiting for one does not hold a device idle.
-  arrival=${BERTH_TICKET:-$(now)}
+  arrival=${BERTH_TICKET:-${arrival:-$(now)}}
   if [ -z "$reserved" ]; then
     previous=""
     local set_of
@@ -660,10 +750,12 @@ END
     set_of=($folder_locks)
     [ ${#set_of[@]} -le 3 ] || warn "only 3 output folders or tools can be locked at once: the rest is not protected"
     folder_locks=${set_of[*]:0:3}
+    [ -z "$MOVED" ] || drop_others $folder_locks
     fd=5
     for t in $folder_locks; do take $fd "$t" "$t"; fd=$((fd - 1)); done
   fi
 
+  [ -z "$MOVED" ] || [ -z "$reserved" ] || drop_others
   if [ -n "$class" ]; then
     locks=$(locks_for "$class")
     if [ -n "$reserved" ]; then
@@ -673,10 +765,10 @@ END
       case "$*" in *'{udid}'*|*'{id}'*) ;; *) locks=${locks%%$'\n'*} ;; esac
       local mine="" l
       for l in $locks; do above "$l" && mine=$l; done
-      l=$(locks_above 'dev-*' | head -1)
-      [ -n "$mine" ] || [ -z "$l" ] || die "this job runs inside one that holds ${l#dev-}, which is not '$class': a second device could deadlock"
       take 8 "$(queue_for "$class")" $locks
+      SETTLED=1
       device=${TAKEN#dev-}
+      rule_env # the erase and before. commands see it too
       if [ -z "$mine" ]; then
         wipe "$device"
         resource_command before "$device"
@@ -692,6 +784,8 @@ END
     take 9 "$lane" $(slots_of "$lane")
     slot=$TAKEN
   fi
+  [ -z "$MOVED" ] || keep_only ""
+  rule_env # after the waits, so a request that moves does not take the variables along
   [ "$lane" = build ] && wait_for_ide
   disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
   [ "$lane" = run ] && export BERTH_NO_BUILD=1
@@ -762,7 +856,7 @@ END
     for t in $folder_locks; do release $fd "$t"; fd=$((fd - 1)); done
     [ -n "$device" ] && release 8 "dev-$device"
   else
-    [ ! -e "$mark" ] || touch "$mark" # used just now: its time starts again
+    [ ! -e "$mark" ] || touch -c "$mark" # used just now: its time starts again
     rm -f "$use"
   fi
   exit $rc
@@ -802,9 +896,14 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
   local lane=$1 watched=$2 minutes=$3 target=${4:-} device="" locks slot
   active="$STATE/active.$OWNER.$lane"
   LANE=$lane OUTLIVES=1
+  if [ -n "$CHECK" ]; then
+    [ -z "$target" ] || check_resource "$target" # turned off or removed since: the request stays where it is
+    exit 0
+  fi
   if [ -n "$target" ]; then
     locks=$(locks_for "$target")
     take 8 "$(queue_for "$target")" $locks
+    SETTLED=1
     device=${TAKEN#dev-}
     wipe "$device"
     resource_command before "$device"
@@ -820,7 +919,7 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
     [ -n "$(find "$active" -mmin -"$minutes" 2>/dev/null)" ] || expired=1
     if [ -n "$expired" ] || { [ "$watched" != 0 ] && ! kill -0 "$watched" 2>/dev/null; }; then
       being_used "$device" || break
-      [ -z "$expired" ] || touch "$active"
+      [ -z "$expired" ] || touch -c "$active"
     fi
     sleep "$POLL"
   done
@@ -838,7 +937,7 @@ hold_reservation() { # <lane> <watched pid|0> <minutes> [resource]: returns once
     local held
     held=$(cat "$active" 2>/dev/null)
     [ -z "${4:-}" ] || serves "$held" "$4" || die "you already hold $held, which is not '$4': release it first (berth release $OWNER)"
-    touch "$active"; return 0
+    touch -c "$active"; return 0
   fi
   rm -f "$active" "$active.guard" # left by a guardian that died
   BERTH_OWNER=$OWNER nohup "$SELF" _hold "$@" </dev/null >"$STATE/guardian.$OWNER.$1.log" 2>&1 &
@@ -910,6 +1009,11 @@ prepare() { load; prepare_state; }
 # the name becomes part of file names and of the "owner pid=N" line: no slash, space or =
 owner_name() { printf '%s' "$1" | tr '/=[:space:]' '-'; }
 OWNER=$(owner_name "${BERTH_OWNER:-$(basename "$PWD")-$PPID}")
+if [ -n "$MOVED" ]; then
+  read -r arrival OWNER PREV x <<<"$MOVED"
+  [ "$PREV" != - ] || PREV=""
+  PREV=${PREV//,/ } SKIP="$SKIP$x "
+fi
 python() { local script=$1; shift; exec python3 -I -B "$DIR/$script" "$@"; }
 
 project=""
@@ -934,7 +1038,8 @@ case "$cmd" in
     if [ -n "$machine" ]; then
       . "$DIR/remote.sh"; remote_job "$cmd" "$machine" ${class:+--sim "$class"} "$@"
     else
-      start_watchdog; run_job "$cmd" ${class:+--sim "$class"} "$@"
+      [ -n "$CHECK" ] || start_watchdog
+      run_job "$cmd" ${class:+--sim "$class"} "$@"
     fi ;;
   reserve)
     prepare; start_watchdog
@@ -947,7 +1052,7 @@ case "$cmd" in
     hint=$(device_command "$id" start_hint)
     [ -z "$hint" ] || warn "start it with: $hint"
     echo "$id" ;;
-  renew) prepare; : "${1:?give the name}"; OWNER=$(owner_name "$1"); for f in "$STATE/active.$OWNER".*; do [ -e "$f" ] && touch "$f"; done ;;
+  renew) prepare; : "${1:?give the name}"; OWNER=$(owner_name "$1"); for f in "$STATE/active.$OWNER".*; do [ -e "$f" ] && touch -c "$f"; done ;;
   release) prepare; : "${1:?give the name}"; OWNER=$(owner_name "$1"); rm -f "$STATE/active.$OWNER.run" "$STATE/active.$OWNER.build" ;;
   status)
     prepare
