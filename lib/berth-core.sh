@@ -5,6 +5,28 @@
 # Unquoted expansions in this file are on purpose (lists of ids, options and rule patterns).
 # shellcheck disable=SC2046,SC2064,SC2174,SC2206,SC2254
 set -u
+# The job gets the environment as the caller left it: a name berth also uses, here or inside a function, would
+# reach it with berth's value. Kept before anything is assigned. BERTH_WAS_<name> is how a request that moves
+# to another version passes on what its caller had.
+_berth_names=() _berth_values=()
+for _berth_n in $(compgen -e); do
+  case "$_berth_n" in
+    BERTH_WAS_*) _berth_was=$_berth_n _berth_n=${_berth_n#BERTH_WAS_} ;;
+    BERTH_*|_|SHLVL|PWD|OLDPWD|SHELLOPTS|BASHOPTS) continue ;; # berth's own, and those bash looks after
+    *) _berth_was=BERTH_WAS_$_berth_n; [ -z "${!_berth_was+x}" ] || continue ;; # taken from there
+  esac
+  if [ -n "${!_berth_was+x}" ]; then _berth_v=${!_berth_was}; else _berth_v=${!_berth_n}; fi
+  _berth_names+=("$_berth_n") _berth_values+=("$_berth_v")
+done
+for _berth_n in $(compgen -e BERTH_WAS_); do unset "$_berth_n"; done # only now: the loop above looks for them
+caller_env() { # <names to leave alone>: gives every other variable of the caller its value again
+  local _berth_i
+  for ((_berth_i = 0; _berth_i < ${#_berth_names[@]}; _berth_i++)); do
+    case " $1 " in *" ${_berth_names[_berth_i]} "*) continue ;; esac
+    unset "${_berth_names[_berth_i]}" # a local or an array of berth with that name goes out of the way
+    export "${_berth_names[_berth_i]}=${_berth_values[_berth_i]}"
+  done 2>/dev/null
+}
 VERSION=1.1.1
 DIR=$(cd -P "$(dirname "$0")" && pwd)
 SELF=$DIR/berth-core.sh
@@ -430,6 +452,11 @@ move_on() { # <time of the request>: a newer install goes on with this request: 
   list=${list// /,}
   [ -z "$_berth_opened" ] || eval "exec $_berth_opened>&-" # not held: it must not arrive looking as if it were
   export BERTH_MOVED="$1 $OWNER ${list:--}$_berth_skip"
+  local _berth_i name # the new version starts from this environment: tell it what berth changed in it
+  for ((_berth_i = 0; _berth_i < ${#_berth_names[@]}; _berth_i++)); do
+    name=${_berth_names[_berth_i]}
+    [ "${!name-}" = "${_berth_values[_berth_i]}" ] || export "BERTH_WAS_$name=${_berth_values[_berth_i]}"
+  done
   shopt -s execfail
   exec "$new/lib/berth-core.sh" "${_berth_asked[@]}"
   unset BERTH_MOVED
@@ -839,8 +866,19 @@ run_job() { # <build|run> [--sim x] -- command
   trap '' TTIN TTOU # nor /dev/tty: ignored, which the job inherits, the read fails instead of suspending it
   # told to stop before there is a job: none of it starts. A signal sent to a process just made can be lost
   [ -z "$cancelled" ] || set -- true
+  # taken before the caller's variables come back, which may have any of these names
+  local _berth_cmd _berth_job=("$holds" "$children" "${BERTH_CHAIN:-} $PROJECT") _berth_ruled="" x
+  _berth_cmd=(${niced[@]+"${niced[@]}"} "$@")
+  while IFS= read -r x; do _berth_ruled="$_berth_ruled ${x%%=*}"; done <<<"$env_add" # the rule appends to these
   set -m
-  BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
+  (
+    caller_env "$_berth_ruled"
+    export BERTH_HOLDS="${_berth_job[0]}" BERTH_PROJECT="${_berth_job[1]}" BERTH_CHAIN="${_berth_job[2]}" BERTH_NICED=1
+    case "$(type -t -- "${_berth_cmd[0]}")" in
+      file|'') exec "${_berth_cmd[@]}" ;; # the job takes the place of this shell
+      *) "${_berth_cmd[@]}" ;;
+    esac
+  ) &
   job=$!
   echo "$job" > "$STATE/job.$$" # its process group: still there if berth is killed
   # the time limit: it goes away with the job, so that a killed berth leaves nothing that would signal later

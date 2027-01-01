@@ -157,13 +157,28 @@ class Move(Sandbox):
         self.wait_start('s'), self.open_gate('s')
 
     def test_names_the_caller_exported_reach_the_job_unchanged(self):
-        names = 'SKIP CHECK MOVE MOVED ASKED SETTLED HELD PREV OPENED copy base home version stamp new now was root f d'
+        names = ('SKIP CHECK MOVE MOVED ASKED SETTLED HELD PREV OPENED copy base home version stamp new now was root f d '
+                 'x t lane class device slot rule locks mark held use fd prog reason pattern previous children job count '
+                 'holds niced cancelled start what timer over args extra CONF STATE OWNER DIR SELF VERSION RESOURCES '
+                 'project cmd machine LANE QUEUE TAKEN DECLARED POLL JOBS RULE DETECTED')
         mine = {n: f'mine-{n}' for n in names.split()}
         show = ['build', '--', 'bash', '-c', 'for n in "$@"; do echo "$n=${!n}"; done', 'show', *mine]
         self.install('1.1.1')
         for command in (self.command, None):  # installed by brew, and run from the repository
             seen = dict(line.split('=', 1) for line in self.berth(*show, command=command, **mine).splitlines() if '=' in line)
             self.assertEqual({n: seen.get(n) for n in mine}, mine)
+
+    def test_a_request_that_moved_still_has_the_variables_of_its_caller(self):
+        mine = {'VERSION': 'two words', 'DIR': '/mine', 'x': "a'b", 'lane': 'l1\nl2'}
+        self.install('1.1.1')
+        self.start('a', 'build', '--', *self.job('a'))
+        self.queue('b', 'build', '--', 'bash', '-c', 'printf "%s|" "$VERSION" "$DIR" "$x" "$lane" "${BERTH_WAS_DIR-unset}" '
+                   '> "$DIARY.env"', **mine)
+        self.install('1.2.0')
+        self.moved('1.2.0', 'b')
+        self.open_gate('a')
+        self.wait_for(lambda: self.get('diary.env').endswith('unset|'), 'b to run')
+        self.assertEqual(self.get('diary.env'), "two words|/mine|a'b|l1\nl2|unset|")
 
     def test_the_rule_as_it_was_when_the_request_was_made(self):
         self.put('conf/rules/go.conf', 'programs=go\nenv=FOO=limit\nenv_default=1X=2\n')
