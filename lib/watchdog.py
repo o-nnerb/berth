@@ -11,6 +11,7 @@ import fcntl, json, os, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
+import events
 from common import CORE, STATE, read
 
 INTERVAL = float(os.environ.get('BERTH_WATCHDOG_SEC', 30))
@@ -426,8 +427,10 @@ def publish(alerts, fixes):
         if a['key'] not in notified or now - notified[a['key']] > 1800:
             notified[a['key']] = now
             log('alert: ' + a['text'])
-            if notify and a['notify']:
-                show_notification(a['text'])
+            if a['notify']:
+                events.start('alert', TEXT=a['text'])
+                if notify:
+                    show_notification(a['text'])
     previous = []
     try:
         previous = json.loads(read(os.path.join(STATE, 'watchdog.json')))['fixes']

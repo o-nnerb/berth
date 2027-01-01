@@ -252,12 +252,12 @@ limited() { # <name for the warning> <command...>
   ' "$COMMAND_TIMEOUT" "$@"
 }
 
-device_command() { # <id> <field>: run that command of its kind; $id, $port and $name are set
+device_command() { # <id> <field>: run that command of its kind; $id, $port, $name and $dir are set
   local f cmd key
   f=$(kind_of "$1") || return 0
   cmd=$(field "$f" "$2"); [ -n "$cmd" ] || return 0
   key=$(field "$f" name_key)
-  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") limited "'$2' of $1" /bin/sh -c "$(field "$f" prelude)
+  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") dir=${f%/*} limited "'$2' of $1" /bin/sh -c "$(field "$f" prelude)
 $cmd" </dev/null
 }
 
@@ -823,6 +823,12 @@ note_disk() { # for a build: where its tests will find it
   [ -z "$disk_note" ] || [ "$LANE" != build ] || echo "${disk_name:-none}" >"$disk_note"
 }
 
+emit() { # <event> <NAME=value>...: your events/*.conf. Nothing waits for them, and no lock goes with them
+  [ -z "${BERTH_IN_EVENT:-}" ] || return 0
+  compgen -G "$CONF/events/*.conf" >/dev/null || compgen -G "${BERTH_ROOT_CONFIG:-$CONF}/events/*.conf" >/dev/null || return 0
+  python3 -I -B "$DIR/events.py" "$@" </dev/null >>"$STATE/events.log" 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+}
+
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
   LANE=$lane
@@ -1037,7 +1043,8 @@ run_job() { # <build|run> [--sim x] -- command
   kill -- -$timer 2>/dev/null
   rm -f "$STATE/job.$$"
   [ -z "$disk_root" ] || { touch -c "$disk_root/.berth-cache"; exec 7>&-; } # its age counts from here
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$(($(date +%s) - start))" "$rc" "$what" >> "$STATE/history.tsv"
+  local spent=$(($(date +%s) - start))
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$spent" "$rc" "$what" >> "$STATE/history.tsv"
   if [ -z "$reserved" ]; then
     [ -z "$device" ] || above "dev-$device" || tidy "$device"
     release 9 "$slot"
@@ -1048,6 +1055,7 @@ run_job() { # <build|run> [--sim x] -- command
     [ ! -e "$mark" ] || touch -c "$mark" # used just now: its time starts again
     rm -f "$use"
   fi
+  emit finished "LANE=$lane" "OWNER=$OWNER" "SECONDS=$spent" "RC=$rc" "TEXT=$what" # once nothing is held
   exit $rc
 }
 
@@ -1181,6 +1189,9 @@ EOT
     t=${l##*/}; t=${t%.lock}
     waiting "$t" && show "output folder in use" "$t"
   done
+  # commands run from these files: say so when they are not the usual ones
+  [ "${BERTH_ROOT_CONFIG:-$CONF}" = "$HOME/.config/berth" ] || echo "configuration: ${BERTH_ROOT_CONFIG:-$CONF} (not the default)"
+  [ "$RESOURCES" = "$CONF/resources" ] || echo "resources file: $RESOURCES (not the default)"
   python3 -I -c 'import json,sys; [print("ALERT:", a) for a in json.load(open(sys.argv[1]))["alerts"]]' "$STATE/watchdog.json" 2>/dev/null
   if disk_at_risk; then echo "free disk: $(disk_free) GB  << AT RISK: below $DISK_RISK GB"
   else echo "free disk: $(disk_free) GB (at risk below $DISK_RISK GB)"
