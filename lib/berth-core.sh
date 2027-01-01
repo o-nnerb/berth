@@ -1059,14 +1059,15 @@ run_job() { # <build|run> [--sim x] -- command
   job=$!
   echo "$job" > "$STATE/job.$$" # its process group: still there if berth is killed
   # the time limit: it goes away with the job, so that a killed berth leaves nothing that would signal later
-  ( end=$((SECONDS + TIMEOUT_MIN * 60))
+  ( exec 6>&- # the folder tests read: like the other locks, the timer does not hold it
+    end=$((SECONDS + TIMEOUT_MIN * 60))
     while kill -0 -- "-$job" 2>/dev/null; do
       if [ $SECONDS -ge $end ]; then
         echo "berth: $TIMEOUT_MIN min limit reached, stopping this job" >&2
         kill -TERM -- "-$job"; wait_group $job; break
       fi
       sleep 1
-    done ) 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
+    done ) 3>&- 4>&- 5>&- 7>&- 8>&- 9>&- &
   timer=$!
   set +m
   # a signal that came while the job was being made may not have reached it: send it again, and insist
