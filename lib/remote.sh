@@ -146,14 +146,20 @@ remote_command() {
       a=${a//\{dd\}/$base/dd}
       case "$a" in /*) ;; *) a="$base/src/$a" ;; esac
       rsync -a -e "ssh ${SSH_OPTIONS[*]}" "$ADDRESS:$a" "$list" ;;
-    clean) # removes the copy of the current folder over there
+    clean) # removes the copy of the current folder over there, and the one named as before 1.1.0
       reach "${1:?name the machine}"
       check_folder
       base="berth-remote/$(copy_key)"
-      on_machine "d=\$HOME/$(printf %q "$base")
-[ -d \"\$d\" ] || { echo 'nothing to clean'; exit 0; }
-kill -0 \"\$(cat \"\$d/job\" 2>/dev/null)\" 2>/dev/null && { echo 'berth: a job from this folder is still running' >&2; exit 2; }
-rm -rf \"\$d\" && echo 'copy removed'" ;;
+      a=${BERTH_OWNER:-$(basename "$PWD")}
+      a="berth-remote/$(safe_name "$a")-$(printf %s "$PWD" | cksum | cut -d' ' -f1)"
+      on_machine "found=
+for d in \$HOME/$(printf %q "$base") \$HOME/$(printf %q "$a"); do
+  [ -d \"\$d\" ] || continue
+  found=1
+  kill -0 \"\$(cat \"\$d/job\" 2>/dev/null)\" 2>/dev/null && { echo 'berth: a job from this folder is still running' >&2; exit 2; }
+  rm -rf \"\$d\" && echo 'copy removed'
+done
+[ -n \"\$found\" ] || echo 'nothing to clean'" ;;
     *) die "use: berth remote list | add | rm | check | fetch | clean" ;;
   esac
 }

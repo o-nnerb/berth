@@ -197,8 +197,10 @@ kind_of() { # <id>: the definition whose match pattern fits the id
 # and what it started are killed. It stays in this process group, so Ctrl+C reaches it; what it leaves
 # running when it returns (a server) is not touched. QUIET=1 drops its output, not the warning.
 limited() { # <name for the warning> <command...>
-  perl -e '
+  BERTH_HELPER="${STATE:+$STATE/helper.$$}" perl -e '
     my ($limit, $what) = splice @ARGV, 0, 2;
+    my $note = delete $ENV{BERTH_HELPER};  # who holds the resource if berth is killed meanwhile
+    if ($note && open(my $f, ">", $note)) { print $f $$; close $f }
     my $child = fork() // die "berth: fork: $!\n";
     if (!$child) {
       if ($ENV{QUIET}) { open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null" }
@@ -307,8 +309,14 @@ ahead() { # <lock>: does someone who asked earlier, in the other queue, wait for
     [ "$q" != "$QUEUE" ] || continue
     for t in "$STATE/$q".ticket.*; do
       [[ ${t#"$STATE/$q".ticket.} < $MY_TICKET ]] || continue
-      # one that only takes the first resource does not hold the others
-      [ "$q" = "dev-$id" ] || [ ! -e "$STATE/$q.only.${t##*.}" ] || [ "$id" = "$(first_id "$cls")" ] || continue
+      if [ "$q" != "dev-$id" ]; then # a class request counts for the devices it asked for, not those of now
+        if [ -e "$STATE/$q.for.${t##*.}" ]; then
+          local wanted=""
+          read -r wanted <"$STATE/$q.for.${t##*.}"
+          case " $wanted " in *" $1 "*) ;; *) continue ;; esac
+        elif [ -e "$STATE/$q.only.${t##*.}" ]; then [ "$id" = "$(first_id "$cls")" ] || continue
+        fi
+      fi
       alive "$t" && return 0
     done
   done
@@ -366,7 +374,8 @@ waiting_from() { # <queue>: called while waiting; refuses a wait that would neve
   for p in ${BERTH_CHAIN:-}; do [ "$p" = "$PROJECT" ] || others="$others $p"; done
   [ -n "$others" ] && [ -z "$DECLARED" ] || return 0
   DECLARED=1
-  mkdir -p -m 700 "$BERTH_ROOT_STATE/waits" || die "cannot write to $BERTH_ROOT_STATE"
+  # one at a time: with -p, -m counts only for the last folder
+  mkdir -p -m 700 "$BERTH_ROOT_STATE" && mkdir -p -m 700 "$BERTH_ROOT_STATE/waits" || die "cannot write to $BERTH_ROOT_STATE"
   echo "$PROJECT$others" > "$BERTH_ROOT_STATE/waits/wait.$$"
   if circle; then
     rm -f "$BERTH_ROOT_STATE/waits/wait.$$"
@@ -381,6 +390,7 @@ arrival="" # time of the request: it counts for all its locks, so waiting for on
 take() {
   local fd=$1 q=$2 when ticket told="" l; shift 2
   DECLARED=""
+  [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || rm -f "$BERTH_ROOT_STATE/waits/wait.$$" # of an older process
   # a reservation outlives the job that asks for it, so it cannot use what the job holds
   if [ -z "${OUTLIVES:-}" ]; then
     for l in "$@"; do above "$l" && { TAKEN=$l; return 0; }; done
@@ -391,6 +401,7 @@ take() {
   QUEUE=$q MY_TICKET="$when.$$"
   rm -f "$STATE/$q.only.$$" # leftover of an older process with the same number
   [ $# -eq 1 ] && : > "$STATE/$q.only.$$" # marked before the ticket appears
+  case "$q" in q-*) echo "$*" > "$STATE/$q.for.$$" ;; esac
   echo "$OWNER" > "$ticket"
   while :; do
     if first_in_line "$q" "$ticket"; then try_lock "$fd" "$@" && break
@@ -401,7 +412,7 @@ take() {
     [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
     sleep "$POLL"
   done
-  rm -f "$ticket" "$STATE/$q.only.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
+  rm -f "$ticket" "$STATE/$q.only.$$" "$STATE/$q.for.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
   echo "$OWNER pid=$$ since=$(date '+%T')" > "$STATE/$TAKEN.owner"
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
@@ -712,10 +723,12 @@ END
   fi
   # the job has its own process group, so reading the terminal would suspend it, with the slot held
   [ ! -t 0 ] || exec </dev/null
+  trap '' TTIN TTOU # nor /dev/tty: ignored, which the job inherits, the read fails instead of suspending it
   set -m
   BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
   job=$!
   echo "$job" > "$STATE/job.$$" # its process group: still there if berth is killed
+  [ -z "$cancelled" ] || kill -TERM -- "-$job" 2>/dev/null # the signal came before there was a job to send it to
   # the time limit: it goes away with the job, so that a killed berth leaves nothing that would signal later
   ( end=$((SECONDS + TIMEOUT_MIN * 60))
     while kill -0 -- "-$job" 2>/dev/null; do
@@ -922,15 +935,17 @@ case "$cmd" in
     fi ;;
   reserve)
     prepare; start_watchdog
-    class=${1:?name the resource class}; OWNER=$(owner_name "${2:?give your name}")
+    class=${1:?name the resource class}
+    : "${2:?give your name}" # checked here: inside $( ) it would not stop berth
+    OWNER=$(owner_name "$2")
     check_resource "$class"
     number minutes "${3:-15}" 1 15
     hold_reservation run 0 "$NUM" "$class"; id=$(cat "$STATE/active.$OWNER.run")
     hint=$(device_command "$id" start_hint)
     [ -z "$hint" ] || warn "start it with: $hint"
     echo "$id" ;;
-  renew) prepare; OWNER=$(owner_name "${1:?give the name}"); for f in "$STATE/active.$OWNER".*; do [ -e "$f" ] && touch "$f"; done ;;
-  release) prepare; OWNER=$(owner_name "${1:?give the name}"); rm -f "$STATE/active.$OWNER.run" "$STATE/active.$OWNER.build" ;;
+  renew) prepare; : "${1:?give the name}"; OWNER=$(owner_name "$1"); for f in "$STATE/active.$OWNER".*; do [ -e "$f" ] && touch "$f"; done ;;
+  release) prepare; : "${1:?give the name}"; OWNER=$(owner_name "$1"); rm -f "$STATE/active.$OWNER.run" "$STATE/active.$OWNER.build" ;;
   status)
     prepare
     if [ "${1:-}" = --on ]; then . "$DIR/remote.sh"; remote_status "${2:?name the machine}"; else status; fi ;;

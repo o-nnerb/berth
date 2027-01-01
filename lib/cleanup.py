@@ -9,7 +9,7 @@ Off by default. With cleanup=1 the watchdog calls it when the disk reaches the r
 (disk_risk_gb). The paths come from the rules; the packaged ones never touch code, archives, AVDs, or apps and logins
 inside simulators.
 """
-import fcntl, glob, os, re, shutil, subprocess, sys
+import fcntl, glob, os, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
@@ -99,6 +99,8 @@ def grab(lock):
             fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
             if os.fstat(held[-1].fileno()).st_ino != os.stat(held[-1].name).st_ino:  # removed while being opened
                 raise OSError
+            with open(held[-1].name[:-5] + '.owner', 'w') as note:  # so that the watchdog knows who holds it
+                note.write(f"cleanup pid={os.getpid()} since={time.strftime('%T')}\n")
         except OSError:
             close(held)
             return None
@@ -107,6 +109,12 @@ def grab(lock):
 
 def close(held):
     for f in held:
+        note = f.name[:-5] + '.owner'
+        if f' pid={os.getpid()} ' in common.read(note):  # only its own, not that of whoever holds it
+            try:
+                os.remove(note)
+            except OSError:
+                pass
         f.close()
 
 

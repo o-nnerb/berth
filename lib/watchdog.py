@@ -83,6 +83,11 @@ def is_berth(pid, procs):
     return pid in procs and CORE in procs[pid]['cmd']
 
 
+def is_owner(pid, procs):
+    """A queue process, or a cleanup, which takes the same locks."""
+    return is_berth(pid, procs) or (pid in procs and '/lib/cleanup.py' in procs[pid]['cmd'])  # of any version
+
+
 def daemon_cpu(job, procs):
     """CPU of the daemons that compile for the job from outside its tree, as the rules say."""
     total = 0.0
@@ -143,12 +148,16 @@ def holders(path):
     return found
 
 
-def job_group(berth):
-    """The process group of the job that a queue process started."""
+def number_in(name):
     try:
-        return int(read(os.path.join(STATE, f'job.{berth}')))
+        return int(read(os.path.join(STATE, name)))
     except ValueError:
         return 0
+
+
+def job_group(berth):
+    """The process group of the job that a queue process started."""
+    return number_in(f'job.{berth}')
 
 
 def group_of(pid):
@@ -238,11 +247,13 @@ def check():
             fixes.append(f'removed a leftover owner note on {label(t)}')
 
         # 3. slot held with no live queue process behind it
-        if persists('stuck:' + t, held and not is_berth(pid, procs)):
-            behind = [i for p in holders(path) if p != os.getpid() for i in tree(p, children) if i in procs]
+        if persists('stuck:' + t, held and not is_owner(pid, procs)):
+            holding = [p for p in holders(path) if p != os.getpid()]
+            behind = [i for p in holding for i in tree(p, children) if i in procs]
             group = job_group(pid)
+            helper = number_in(f'helper.{pid}')  # an erase or before. command, which ends by its own limit
             # the job itself is never a leftover, whatever it is; the rest is judged by what it looks like
-            if any((group and group_of(i) == group) or is_tool(procs[i]['cmd']) for i in behind):
+            if helper in holding or any((group and group_of(i) == group) or is_tool(procs[i]['cmd']) for i in behind):
                 alert('orphan:' + t, f'{label(t)}: a job without its queue is still running (from {who or "?"}); the slot frees when it ends')
             else:
                 # the new file starts unlocked; whoever held it keeps the old one, to no effect
@@ -274,6 +285,16 @@ def check():
         if m and persists('job:' + n, not is_berth(int(m.group(1)), procs)
                           and not any(group_of(i) == job_group(int(m.group(1))) for i in procs)):
             remove(os.path.join(STATE, n))
+        m = re.fullmatch(r'helper\.(\d+)', n)
+        if m and persists('helper:' + n, not is_berth(int(m.group(1)), procs) and number_in(n) not in procs):
+            remove(os.path.join(STATE, n))
+
+    # R7: waits between projects whose request is gone
+    waits = os.path.join(os.environ.get('BERTH_ROOT_STATE') or STATE, 'waits')
+    for n in os.listdir(waits) if os.path.isdir(waits) else []:
+        m = re.fullmatch(r'wait\.(\d+)', n)
+        if m and persists('wait:' + n, not is_berth(int(m.group(1)), procs)):
+            remove(os.path.join(waits, n))
 
     # what nothing uses any more: empty tickets (kept a day, their name has the time for BERTH_TICKET) and the
     # locks of output folders. A lock is removed only while held here; whoever had it open notices
@@ -284,6 +305,8 @@ def check():
         except OSError:
             continue
         if old and '.ticket.' in n and os.path.getsize(p) == 0:
+            remove(p)
+        elif old and (m := re.search(r'\.(?:only|for)\.(\d+)$', n)) and not is_berth(int(m.group(1)), procs):
             remove(p)
         elif old and n.startswith('dir-') and n.endswith('.lock') and not queued.get(n[:-5]):
             with open(p, 'a') as f:

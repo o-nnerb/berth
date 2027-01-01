@@ -57,7 +57,23 @@ git clone https://github.com/o-nnerb/berth ~/.local/share/berth
 mkdir -p ~/.local/bin && ln -s ~/.local/share/berth/bin/berth ~/.local/bin/berth
 ```
 
-To update: `brew update` and `brew upgrade berth`. To publish a new version, change `version` in `Formula/berth.rb` and `VERSION` in `lib/berth-core.sh`.
+To update: `brew update` and `brew upgrade berth`, see [updating](#updating-with-jobs-in-the-queue). To publish a new version, change `version` in `Formula/berth.rb` and `VERSION` in `lib/berth-core.sh`.
+
+### Updating with jobs in the queue
+
+Each berth process uses the files of its own version, and Homebrew removes the old version when it upgrades. Keep it while jobs are waiting or running:
+
+```bash
+HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade berth
+```
+
+Who is already in the queue finishes with the old version, and new requests use the new one, in the same queue. When nothing is running, remove the old version:
+
+```bash
+brew cleanup berth
+```
+
+The exception is an update from 1.0.1 or earlier: those keep the queue elsewhere, so wait until nothing is running, release reservations and stop the dashboard (`berth dashboard --stop`) before updating.
 
 ## Setup
 
@@ -110,7 +126,7 @@ If berth itself is killed (`kill -9`), the job it started keeps the slot, the de
 
 What runs around a job (a device's erase, reset and shutdown, and your `before.` and `after.` commands) has `command_timeout_s` (300) to return; then it is stopped with what it started, and the queue goes on. A server it leaves running after returning is not touched.
 
-A job does not read the terminal: run from one, its input is empty (a pipe or a file still reaches it). The dashboard's address carries a key, so that other users of the computer cannot read it: use the address `berth dashboard` prints.
+A job does not read the terminal: run from one, its input is empty (a pipe or a file still reaches it), and opening `/dev/tty` to ask something fails. A program that changes how it treats the terminal can still be suspended, until the time limit. The dashboard's address carries a key, so that other users of the computer cannot read it: use the address `berth dashboard` prints.
 
 A job may call berth again (a script that calls `berth build`, a Gradle that starts another one). The inner request uses what the job already holds: its slot, its device, its tool and folder locks. Anything it does not hold, it takes only if free; where waiting could deadlock, it is refused instead. That includes a second device of another class, and a `reserve` with no slot left. Between projects, a request that would wait for a project that is already waiting for yours is refused.
 

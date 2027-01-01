@@ -26,7 +26,8 @@ VALUE_OPTIONS = {
 }
 DURATION = re.compile(r'\d+(\.\d+)?[smhd]?')
 SHELL_COMMAND = re.compile(r'-[A-Za-z]*c[A-Za-z]*')  # -c, -lc, -ec, -euxc...
-HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(["\']?)([A-Za-z_]\w*)\1')
+HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(["\'\\]?)([A-Za-z_]\w*)["\']?')
+NOT_A_HEREDOC = re.compile(r'\$?\(\(.*?\)\)|"[^"$`]*<<[^"]*"|\'[^\']*<<[^\']*\'')  # a shift, or text in quotes
 
 
 class SetupError(Exception):
@@ -86,7 +87,8 @@ def without_heredocs(line):
             continue
         kept.append(text)
         if not re.match(r'\s*(bash|sh|zsh)\b', text):
-            ends = [m.group(2) for m in HEREDOC.finditer(text)]
+            # a quoted delimiter (<<"EOF") stays: the quotes dropped are those around a << of its own
+            ends = [m.group(2) for m in HEREDOC.finditer(NOT_A_HEREDOC.sub(' ', text))]
     return '\n'.join(kept)
 
 
@@ -117,7 +119,7 @@ def heavy(program, args, rules):
 def unqueued(line, rules, depth=0):
     """The first heavy command in a shell line that does not go through berth."""
     for words in segments(line):
-        skip, wrapper = False, None
+        skip, wrapper, asking = False, None, False
         while words:
             first = words[0]
             if first.startswith('BERTH_SKIP='):
@@ -126,21 +128,24 @@ def unqueued(line, rules, depth=0):
             used = 1
             if name in WRAPPERS:
                 wrapper = name
+            elif wrapper == 'command' and first in ('-v', '-V'):  # only asks where it is
+                asking = True
             elif first.startswith('-') and wrapper:
                 used = 2 if first in VALUE_OPTIONS.get(wrapper, ()) else 1
             elif not ((not first.startswith('-') and '=' in first) or (wrapper and DURATION.fullmatch(first))):
                 break
             words = words[used:]
-        if skip or not words:
+        if skip or asking or not words:
             continue
         program, args = os.path.basename(words[0]), words[1:]
         if program in ('bash', 'sh', 'zsh'):
             options = 0
-            while options < len(args) and args[options].startswith('-') and not SHELL_COMMAND.fullmatch(args[options]):
-                options += 1
+            while options < len(args) and args[options].startswith(('-', '+')) and not SHELL_COMMAND.fullmatch(args[options]):
+                options += 2 if args[options].endswith(('o', 'O')) else 1  # -o pipefail
             if options < len(args) and SHELL_COMMAND.fullmatch(args[options]):
-                if len(args) > options + 1 and depth < 3:
-                    found = unqueued(args[options + 1], rules, depth + 1)
+                options += 2 if args[options].endswith(('o', 'O')) else 1
+                if len(args) > options and depth < 3:
+                    found = unqueued(args[options], rules, depth + 1)
                     if found:
                         return found
                 continue
