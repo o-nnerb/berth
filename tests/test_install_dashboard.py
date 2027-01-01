@@ -6,13 +6,13 @@ from harness import IPHONE1, ROOT, Sandbox
 
 class ThroughBrew(Sandbox):
     def install(self):
-        keg = f'{self.tmp}/Cellar/berth/1.2.0'
+        keg = f'{self.tmp}/Cellar/berth/1.3.0'
         for name in ('bin', 'lib', 'share'):
             shutil.copytree(f'{ROOT}/{name}', f'{keg}/libexec/{name}')
         os.makedirs(f'{keg}/bin')
         os.symlink('../libexec/bin/berth', f'{keg}/bin/berth')
         os.makedirs(f'{self.tmp}/prefix/bin')
-        os.symlink('../../Cellar/berth/1.2.0/bin/berth', f'{self.tmp}/prefix/bin/berth')
+        os.symlink('../../Cellar/berth/1.3.0/bin/berth', f'{self.tmp}/prefix/bin/berth')
         return f'{self.tmp}/prefix/bin/berth'
 
     def copies(self):
@@ -24,9 +24,9 @@ class ThroughBrew(Sandbox):
         self.launch('b', 'build', '--', *self.job('b'), command=c, **one), self.wait_queued('b')
         self.assertEqual(len(self.copies()), 1)
         status = self.berth('status', command=c, **one)
-        self.assertRegex(status, r'build: a pid=\d+ since=[\d:]+ v1\.2\.0')
-        self.assertIn('waiting: b v1.2.0', status)
-        shutil.rmtree(f'{self.tmp}/Cellar/berth/1.2.0/libexec')  # what brew upgrade does
+        self.assertRegex(status, r'build: a pid=\d+ since=[\d:]+ v1\.3\.0')
+        self.assertIn('waiting: b v1.3.0', status)
+        shutil.rmtree(f'{self.tmp}/Cellar/berth/1.3.0/libexec')  # what brew upgrade does
         self.open_gate('a'), self.wait_start('b')
         self.open_gate('b')
         self.wait_for(lambda: 'end b' in self.get('diary'), 'b to end')
@@ -46,7 +46,7 @@ class ThroughBrew(Sandbox):
 
     def test_finds_its_files_through_the_link(self):
         c = self.install()
-        self.assertIn('berth 1.2.0', self.berth('version', command=c))
+        self.assertIn('berth 1.3.0', self.berth('version', command=c))
         self.assertIn('build: free', self.berth('status', command=c))
         self.assertIn('berth build', self.berth('instructions', command=c))
         self.assertIn('xcodebuild', self.berth('rule', command=c))
