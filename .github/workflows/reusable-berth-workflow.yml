@@ -1,6 +1,6 @@
 # Reusable: .github/workflows/main.yml calls it, and so can another repository, with
-#   uses: o-nnerb/berth/.github/workflows/tests.yml@main
-name: Tests
+#   uses: o-nnerb/berth/.github/workflows/reusable-berth-workflow.yml@main
+name: Berth
 
 on:
   workflow_call:
@@ -17,6 +17,10 @@ on:
         description: also measure coverage on Linux and send it to Codecov. Needs ci/ and .coveragerc, as berth has them
         type: boolean
         default: false
+      env:
+        description: variables for the tests, one NAME=value per line
+        type: string
+        default: ''
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -34,6 +38,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Variables from the caller
+        if: ${{ inputs.env != '' }}
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+        run: printf '%s\n' "$EXTRA_ENV" >> "$GITHUB_ENV"
       - run: ${{ inputs.test-command }}
 
   coverage:
@@ -43,6 +52,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Variables from the caller
+        if: ${{ inputs.env != '' }}
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+        run: printf '%s\n' "$EXTRA_ENV" >> "$GITHUB_ENV"
       - name: Measure every python3 process
         run: |
           sudo apt-get update -qq
