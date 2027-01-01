@@ -1,0 +1,139 @@
+# Reusable: .github/workflows/main.yml calls it, and so can another repository, with
+#   uses: o-nnerb/berth/.github/workflows/reusable-berth-workflow.yml@main
+name: Berth CI
+
+on:
+  workflow_call:
+    inputs:
+      # ── Common ──────────────────────────────────────────────
+      test-command:
+        description: 'What runs the tests'
+        default: '/usr/bin/python3 -B -m unittest discover -s tests'
+        required: false
+        type: string
+      env:
+        description: 'Variables for the tests, one NAME=value per line'
+        default: ''
+        required: false
+        type: string
+
+      # ── Step 1: Tests ───────────────────────────────────────
+      enable-tests:
+        description: 'Step 1 – Run the tests on each runner of tests-matrix'
+        default: true
+        required: false
+        type: boolean
+      tests-matrix:
+        description: 'JSON array of {"name", "runner"}'
+        default: '[{"name": "macOS", "runner": "macos-26"}, {"name": "Linux", "runner": "ubuntu-latest"}]'
+        required: false
+        type: string
+      tests-timeout-minutes:
+        default: 20
+        required: false
+        type: number
+
+      # ── Step 2: Coverage ────────────────────────────────────
+      enable-coverage:
+        description: >-
+          Step 2 – Run the tests again on Linux, measured, and send the coverage
+          to Codecov. Needs ci/ and .coveragerc, as berth has them.
+        default: false
+        required: false
+        type: boolean
+      coverage-timeout-minutes:
+        default: 20
+        required: false
+        type: number
+    secrets:
+      CODECOV_TOKEN:
+        required: false
+
+# The jobs only read the repository, and Codecov authenticates with CODECOV_TOKEN.
+# A caller can narrow this further, never widen it.
+permissions:
+  contents: read
+
+# A new run for the same ref cancels the one before it. A push is the exception:
+# every merge deserves its own verdict.
+concurrency:
+  group: berth-ci-${{ github.workflow }}-${{ github.repository }}-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+# ═══════════════════════════════════════════════════════════════
+#       tests (matrix)          coverage (Linux)
+#  Apart from each other: the tests run without anything watching them.
+# ═══════════════════════════════════════════════════════════════
+
+jobs:
+  # ── STEP 1 ──────────────────────────────────────────────────
+  tests:
+    name: "🧪 ${{ matrix.name }}"
+    if: inputs.enable-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.tests-matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.tests-timeout-minutes }}
+    steps:
+      - name: ⬇️ Get Sources
+        uses: actions/checkout@v7.0.1
+
+      - name: 🌱 Variables From The Caller
+        if: inputs.env != ''
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+        run: printf '%s\n' "$EXTRA_ENV" >> "$GITHUB_ENV"
+
+      - name: 🧪 Test
+        run: ${{ inputs.test-command }}
+
+  # ── STEP 2 ──────────────────────────────────────────────────
+  coverage:
+    name: "📊 Coverage"
+    if: inputs.enable-coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.coverage-timeout-minutes }}
+    steps:
+      - name: ⬇️ Get Sources
+        uses: actions/checkout@v7.0.1
+
+      - name: 🌱 Variables From The Caller
+        if: inputs.env != ''
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+        run: printf '%s\n' "$EXTRA_ENV" >> "$GITHUB_ENV"
+
+      - name: 🔧 Measure Every python3 Process
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-coverage
+          # the tests give their processes an environment of their own, so both paths are set from in here
+          mkdir -p "$RUNNER_TEMP/bash" "$RUNNER_TEMP/python"
+          printf 'import os, coverage; os.environ.setdefault("COVERAGE_PROCESS_START", "%s"); os.environ.setdefault("BERTH_COVERAGE_DATA", "%s"); coverage.process_startup()\n' \
+            "$PWD/.coveragerc" "$RUNNER_TEMP/python/data" |
+            sudo tee /usr/lib/python3/dist-packages/zz_berth_coverage.pth >/dev/null
+
+      - name: 🧪 Test
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: |
+          COVERAGE_BASH_DIR="$RUNNER_TEMP/bash" BASH_ENV="$PWD/ci/bash_env.sh" eval "$TEST_COMMAND"
+
+      - name: 📋 Reports
+        run: |
+          /usr/bin/python3 -m coverage combine
+          /usr/bin/python3 -m coverage report
+          /usr/bin/python3 -m coverage xml -o python.xml
+          /usr/bin/python3 ci/bash_coverage.py "$RUNNER_TEMP/bash" bash.xml
+
+      - name: 📦 Upload to Codecov
+        # Pinned to a commit: this is the one action that receives CODECOV_TOKEN, and a tag can be
+        # moved. Dependabot reads the version comment and moves the SHA with it.
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: python.xml,bash.xml
+          disable_search: true
+          fail_ci_if_error: false

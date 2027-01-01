@@ -1,6 +1,7 @@
 class Berth < Formula
   desc "Local queue for builds, tests and shared resources across parallel sessions on one machine"
   homepage "https://github.com/o-nnerb/berth"
+  license "MIT"
   # The code comes from the tap itself: tapping already brings what will be installed.
   url "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
   version "1.1.1"
