@@ -4,14 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
-
-permissions:
-  contents: read
+  workflow_dispatch: {}
 
 jobs:
   ci:
+    name: "Berth CI"
     uses: ./.github/workflows/reusable-berth-workflow.yml
     with:
-      coverage: true
+      # Step 1
+      enable-tests: true
+
+      # Step 2
+      enable-coverage: true
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
