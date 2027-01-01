@@ -156,6 +156,27 @@ class Move(Sandbox):
         self.berth('release', 'r', command=self.command)
         self.wait_start('s'), self.open_gate('s')
 
+    def test_names_the_caller_exported_reach_the_job_unchanged(self):
+        names = 'SKIP CHECK MOVE MOVED ASKED SETTLED HELD PREV OPENED copy base home version stamp new now was root f d'
+        mine = {n: f'mine-{n}' for n in names.split()}
+        show = ['build', '--', 'bash', '-c', 'for n in "$@"; do echo "$n=${!n}"; done', 'show', *mine]
+        self.install('1.1.1')
+        for command in (self.command, None):  # installed by brew, and run from the repository
+            seen = dict(line.split('=', 1) for line in self.berth(*show, command=command, **mine).splitlines() if '=' in line)
+            self.assertEqual({n: seen.get(n) for n in mine}, mine)
+
+    def test_the_rule_as_it_was_when_the_request_was_made(self):
+        self.put('conf/rules/go.conf', 'programs=go\nenv=FOO=limit\nenv_default=1X=2\n')
+        self.fake('go', 'echo "start go FOO=${FOO:-}" >> "$DIARY"\n')
+        self.install('1.1.1')
+        self.start('a', 'build', '--', *self.job('a'))
+        self.queue('b', 'build', '--', 'go', 'build')
+        os.remove(f'{self.tmp}/conf/rules/go.conf')
+        self.open_gate('a')
+        self.wait_for(lambda: 'start go' in self.get('diary'), 'go to run')
+        self.assertIn('start go FOO=limit', self.get('diary'))
+        self.assertIn("ignoring '1X'", self.get('b.out'))
+
     def test_descriptors_of_the_caller_reach_the_job(self):
         self.install('1.1.1')
         self.start('a', 'build', '--', *self.job('a'))
