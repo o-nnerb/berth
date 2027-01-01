@@ -192,6 +192,14 @@ def slot_rows():
     return rows
 
 
+def lower(version):
+    """Whether a job of that version is older than this dashboard."""
+    try:
+        return [int(x) for x in version.split('.')] < [int(x) for x in VERSION.split('.')]
+    except ValueError:  # no version recorded
+        return False
+
+
 def watchdog(now):
     try:
         d = json.loads(read(os.path.join(STATE, 'watchdog.json')))
@@ -204,6 +212,7 @@ def state():
     now = time.time()
     procs, children = processes()
     in_slots = set()
+    older = set()  # processes of the queue, holding or waiting, on a lower version
     names = os.listdir(STATE) if os.path.isdir(STATE) else []
     slots = []
     for label, lock, queue, group in slot_rows():
@@ -219,6 +228,8 @@ def state():
             if alive(pid) or locked(lock):
                 v['owner'] = parts[0]
                 v['version'] = next((x[1:] for x in parts[1:] if x.startswith('v')), '')
+                if lower(v['version']):
+                    older.add(pid)
                 v['age'] = int(now - os.path.getmtime(note)) if os.path.exists(note) else 0
                 root = int(pid) if pid.isdigit() else 0
                 c = procs.get(root, {}).get('cmd', '').split()
@@ -247,6 +258,8 @@ def state():
                 except ValueError:
                     since = now
                 v['waiting'].append({'who': who, 'version': version, 'age': int(now - since)})
+                if lower(version):
+                    older.add(pid)
                 in_slots.update(tree(int(pid), children))
         slots.append(v)
     outside, compilers = [], common.rule_words('compilers')
@@ -271,7 +284,7 @@ def state():
         'cpu': cpu_total(),
         'memory': memory(),
         'disk': round(common.disk_free_gb()), 'risk': common.risk_gb(),
-        'slots': slots, 'outside': outside, 'history': history[::-1], 'watchdog': watchdog(now),
+        'slots': slots, 'outside': outside, 'history': history[::-1], 'watchdog': watchdog(now), 'older': len(older),
     }
 
 
@@ -342,7 +355,8 @@ async function refresh(){
     const w=e.watchdog;
     $('watchdog').replaceChildren(
       el('div',w.alerts.length?'bad':w.running?'ok':'muted',w.alerts.length?'● '+w.alerts.length+' alert(s)':w.running?'● nothing wrong':'○ stopped (it starts with the next request to the queue)'),
-      ...w.alerts.map(a=>el('div','bad',a)),...w.fixes.map(c=>el('div','muted','fixed '+c)));
+      ...w.alerts.map(a=>el('div','bad',a)),
+      ...(e.older?[el('div','bad','● '+e.older+(e.older>1?' jobs are':' job is')+' on a lower version than the dashboard')]:[]),...w.fixes.map(c=>el('div','muted','fixed '+c)));
     $('block-outside').hidden=!e.outside.length;
     $('outside').replaceChildren(...e.outside.map(f=>el('div','warn',f.command+' · for '+f.age+' · started by '+f.parent)));
     const h=$('history');

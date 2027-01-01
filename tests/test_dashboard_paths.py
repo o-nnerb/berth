@@ -65,6 +65,7 @@ open(path('history.tsv'), 'w').write('1000\\trun\\tann\\t3\\t0\\ttool\\n')
 s = dashboard.state()
 slots = {x['label'] if 'label' in x else x['name']: x for x in s['slots']}
 assert s['version'] == dashboard.VERSION and dashboard.VERSION.count('.') == 2, s['version']
+assert dashboard.lower('0.9.0') and not dashboard.lower(dashboard.VERSION) and not dashboard.lower('999.0.0') and not dashboard.lower('')
 print(json.dumps([slots['run']['reserved'], slots['run']['waiting'][0]['who'], slots['build']['command'], len(s['history'])]))
 ''', BERTH_RUN_SLOTS='1')
         self.assertEqual(out.strip(), '[true, "cy", "xcodebuild build App", 1]')
