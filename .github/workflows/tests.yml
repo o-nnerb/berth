@@ -33,16 +33,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-coverage
-          printf 'import os, coverage; os.environ.setdefault("COVERAGE_PROCESS_START", "%s"); coverage.process_startup()\n' "$PWD/.coveragerc" |
+          # the tests give their processes an environment of their own, so both paths are set from in here
+          mkdir -p "$RUNNER_TEMP/bash" "$RUNNER_TEMP/python"
+          printf 'import os, coverage; os.environ.setdefault("COVERAGE_PROCESS_START", "%s"); os.environ.setdefault("BERTH_COVERAGE_DATA", "%s"); coverage.process_startup()\n' \
+            "$PWD/.coveragerc" "$RUNNER_TEMP/python/data" |
             sudo tee /usr/lib/python3/dist-packages/zz_berth_coverage.pth >/dev/null
       - name: Run the tests
         run: |
-          mkdir -p "$RUNNER_TEMP/bash" "$RUNNER_TEMP/python"
-          COVERAGE_BASH_DIR="$RUNNER_TEMP/bash" BASH_ENV="$PWD/ci/bash_env.sh" BERTH_COVERAGE_DATA="$RUNNER_TEMP/python/data" \
+          COVERAGE_BASH_DIR="$RUNNER_TEMP/bash" BASH_ENV="$PWD/ci/bash_env.sh" \
             /usr/bin/python3 -B -m unittest discover -s tests
       - name: Reports
         run: |
-          export BERTH_COVERAGE_DATA="$RUNNER_TEMP/python/data"
           /usr/bin/python3 -m coverage combine
           /usr/bin/python3 -m coverage report
           /usr/bin/python3 -m coverage xml -o python.xml
