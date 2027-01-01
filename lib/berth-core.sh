@@ -10,10 +10,10 @@ DIR=$(cd -P "$(dirname "$0")" && pwd)
 SELF=$DIR/berth-core.sh
 CONF=${BERTH_CONFIG:-$HOME/.config/berth}
 RESOURCES=${BERTH_RESOURCES:-$CONF/resources}
-CHECK=""
-if [ "${1:-}" = _check ]; then CHECK=1; shift; fi # would this request be accepted? answers before taking anything
-ASKED=("$@")
-MOVED=${BERTH_MOVED:-} # "<time of the request> <owner> <copies it left>", from the version it was waiting in
+_berth_check=""
+if [ "${1:-}" = _check ]; then _berth_check=1; shift; fi # would this request be accepted? answers before taking anything
+_berth_asked=("$@")
+_berth_moved=${BERTH_MOVED:-} # "<time of the request> <owner> <copies it left>", from the version it was waiting in
 unset BERTH_MOVED
 
 die() { echo "berth: $*" >&2; exit 2; }
@@ -329,12 +329,12 @@ ahead() { # <lock>: does someone who asked earlier, in the other queue, wait for
 }
 try_lock() { # <descriptor> <locks...>: take the first free one and leave it in TAKEN
   local fd=$1 l; shift
-  OPENED=""
+  _berth_opened=""
   for l in "$@"; do
     case "$l" in dev-*) ahead "$l" && continue ;; esac
     eval "exec $fd>>\"\$STATE/\$l.lock\""
-    flock_fd "$fd" 6 "$STATE/$l.lock" && { TAKEN=$l OPENED=""; return 0; }
-    OPENED=$fd
+    flock_fd "$fd" 6 "$STATE/$l.lock" && { TAKEN=$l _berth_opened=""; return 0; }
+    _berth_opened=$fd
   done
   return 1
 }
@@ -392,66 +392,66 @@ waiting_from() { # <queue>: called while waiting; refuses a wait that would neve
 
 now() { echo "${BERTH_URGENT:+0}$(perl -MTime::HiRes=time -e 'printf "%017.6f", time')"; }
 LANE="" # build or run; empty for the lock of a remote copy
-SETTLED="" # has a resource: it was prepared for this job, which stays in this version
+_berth_settled="" # has a resource: it was prepared for this job, which stays in this version
 arrival="" # time of the request: it counts for all its locks, so waiting for one does not lose the place in others
-HELD="" # "descriptor:lock" for each lock taken, what a newer version receives
-PREV="" # the same, as received from the version the request was waiting in
-OPENED="" # descriptor opened by a try that did not get the lock
+_berth_held="" # "descriptor:lock" for each lock taken, what a newer version receives
+_berth_prev="" # the same, as received from the version the request was waiting in
+_berth_opened="" # descriptor opened by a try that did not get the lock
 drop_others() { # <locks wanted, in order>: lets go of the received locks that are not wanted in the same place
   local held fd place broken="" keep=""
-  for held in $PREV; do
+  for held in $_berth_prev; do
     fd=${held%%:*}; place=$((6 - fd)) # descriptor 5 is the first lock, 4 the second, 3 the third
     # after the first difference all go: holding a later lock while waiting for an earlier one could deadlock
     if [ -z "$broken" ] && [ "${!place:-}" = "${held#*:}" ]; then keep="$keep $held"
     else broken=1; release "$fd" "${held#*:}"; eval "exec $fd>&-"
     fi
   done
-  PREV=$keep
+  _berth_prev=$keep
 }
 keep_only() { # <ticket or nothing>: drops this process's other tickets, left by the version it moved from
   local t
   for t in "$STATE"/*.ticket.*.$$; do [ "$t" = "$1" ] || rm -f "$t"; done
 }
-MOVE=1 # the hand-over below and the format of the state; bin/berth of the new version says which ones it takes
-copy=${DIR%/lib}
-SKIP=" ${copy##*/} " # the copies this request already ran or refused: it goes to each at most once
+_berth_move=1 # the hand-over below and the format of the state; bin/berth of the new version says which ones it takes
+_berth_copy=${DIR%/lib}
+_berth_skip=" ${_berth_copy##*/} " # the copies this request already ran or refused: it goes to each at most once
 move_on() { # <time of the request>: a newer install goes on with this request: same process, place and locks
   local code=${DIR%/*/lib} name takes new why
-  [ -z "$SETTLED$CHECK" ] && [ -e "$code/.current" ] && read -r name takes <"$code/.current" || return 0
+  [ -z "$_berth_settled$_berth_check" ] && [ -e "$code/.current" ] && read -r name takes <"$code/.current" || return 0
   case "$name" in ''|*/*) return 0 ;; esac
-  case "$SKIP" in *" $name "*) return 0 ;; esac
-  case " $takes " in *" $MOVE "*) ;; *) return 0 ;; esac
+  case "$_berth_skip" in *" $name "*) return 0 ;; esac
+  case " $takes " in *" $_berth_move "*) ;; *) return 0 ;; esac
   new=$code/$name
-  SKIP="$SKIP$name "
-  if ! why=$(COMMAND_TIMEOUT=20; BERTH_OWNER=$OWNER limited "the check of $name" "$new/lib/berth-core.sh" _check "${ASKED[@]}" 2>&1 </dev/null); then
+  _berth_skip="$_berth_skip$name "
+  if ! why=$(COMMAND_TIMEOUT=20; BERTH_OWNER=$OWNER limited "the check of $name" "$new/lib/berth-core.sh" _check "${_berth_asked[@]}" 2>&1 </dev/null); then
     warn "$name does not take this request, which stays in v$VERSION: $(tail -1 <<<"$why")"; return 0
   fi
-  local list=${HELD# }
+  local list=${_berth_held# }
   list=${list// /,}
-  [ -z "$OPENED" ] || eval "exec $OPENED>&-" # not held: it must not arrive looking as if it were
-  export BERTH_MOVED="$1 $OWNER ${list:--}$SKIP"
+  [ -z "$_berth_opened" ] || eval "exec $_berth_opened>&-" # not held: it must not arrive looking as if it were
+  export BERTH_MOVED="$1 $OWNER ${list:--}$_berth_skip"
   shopt -s execfail
-  exec "$new/lib/berth-core.sh" "${ASKED[@]}"
+  exec "$new/lib/berth-core.sh" "${_berth_asked[@]}"
   unset BERTH_MOVED
 }
 put() { # <file> <line>: a file that is there (the request moved here) is replaced whole, never seen empty
-  if [ -n "$MOVED" ] && [ -e "$1" ]; then echo "$2" > "$STATE/.new.$$" && mv -f "$STATE/.new.$$" "$1"
+  if [ -n "$_berth_moved" ] && [ -e "$1" ]; then echo "$2" > "$STATE/.new.$$" && mv -f "$STATE/.new.$$" "$1"
   else echo "$2" > "$1"
   fi
 }
 # take <descriptor> <queue> <locks that serve...>: wait for the turn
 take() {
   local fd=$1 q=$2 when ticket told="" l; shift 2
-  DECLARED="" OPENED=""
+  DECLARED="" _berth_opened=""
   [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || rm -f "$BERTH_ROOT_STATE/waits/wait.$$" # of an older process
   # a reservation outlives the job that asks for it, so it cannot use what the job holds
   if [ -z "${OUTLIVES:-}" ]; then
     for l in "$@"; do above "$l" && { TAKEN=$l; return 0; }; done
   fi
   # moved here with this lock already held: before the queue, where an urgent request would wait for it in turn
-  case " $PREV " in *" $fd:$1 "*)
+  case " $_berth_prev " in *" $fd:$1 "*)
     if flock_fd "$fd" 6 "$STATE/$1.lock"; then
-      TAKEN=$1 HELD="$HELD $fd:$1"
+      TAKEN=$1 _berth_held="$_berth_held $fd:$1"
       echo "$OWNER pid=$$ since=$(date '+%T') v$VERSION" > "$STATE/$1.owner"; return 0
     fi ;;
   esac
@@ -470,14 +470,14 @@ take() {
     fi
     waiting_from "$q"
     [ -s "$ticket" ] || put "$ticket" "$OWNER v$VERSION" # emptied by a watchdog that took this process for dead
-    [ -z "$MOVED" ] || [ -n "$told" ] || keep_only "$ticket"
+    [ -z "$_berth_moved" ] || [ -n "$told" ] || keep_only "$ticket"
     move_on "$when"
     [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
     sleep "$POLL"
   done
   rm -f "$ticket" "$STATE/$q.only.$$" "$STATE/$q.for.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
   echo "$OWNER pid=$$ since=$(date '+%T') v$VERSION" > "$STATE/$TAKEN.owner"
-  HELD="$HELD $fd:$TAKEN" OPENED=""
+  _berth_held="$_berth_held $fd:$TAKEN" _berth_opened=""
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
 release() {
@@ -634,32 +634,49 @@ no_second_device() { # <class> <locks that would serve>: a job that holds a devi
   l=$(locks_above 'dev-*' | head -1)
   [ -n "$mine" ] || [ -z "$l" ] || die "this job runs inside one that holds ${l#dev-}, which is not '$1': a second device could deadlock"
 }
-rule_env() { # the variables the rule gives the job, once. Uses run_job's $rule
+rule_env_read() { # keeps what the rule gives the job, read before any wait: the file may not be there after it
   local x t
-  [ -n "$rule" ] && [ -z "$env_done" ] || return 0
+  [ -n "$rule" ] || return 0
+  env_add=$(sed -n 's/^[[:space:]]*env[[:space:]]*=[[:space:]]*//p' "$rule")
+  env_unset=$(sed -n 's/^[[:space:]]*env_default[[:space:]]*=[[:space:]]*//p' "$rule")
+  while IFS= read -r x; do # a bad rule fails here, not after the wait with the resource held
+    t=${x%%=*}
+    [ -z "$x" ] || case "$t" in
+      ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;;
+      [0-9]*) warn "ignoring '$t' in ${rule##*/}: a variable name does not start with a digit" ;;
+    esac
+  done <<END
+$env_add
+$env_unset
+END
+}
+rule_env() { # gives the job those variables, once. Uses run_job's
+  local x t
+  [ -z "$env_done" ] || return 0
   env_done=1
   while IFS= read -r x; do # env=NAME=value (appended to whatever is there)
     [ -n "$x" ] || continue
     t=${x%%=*}; x=${x#*=}
-    case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
+    case "$t" in [0-9]*) continue ;; esac # bash 5 would end berth on it
     x=${x//\{jobs\}/$JOBS}
     export "$t=${!t:+${!t} }$x"
   done <<END
-$(sed -n 's/^[[:space:]]*env[[:space:]]*=[[:space:]]*//p' "$rule")
+$env_add
 END
   while IFS= read -r x; do # env_default=NAME=value (only if you have not set it)
     [ -n "$x" ] || continue
     t=${x%%=*}; x=${x#*=}
-    case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
+    case "$t" in [0-9]*) continue ;; esac
     [ -n "${!t:-}" ] || export "$t=${x//\{jobs\}/$JOBS}"
   done <<END
-$(sed -n 's/^[[:space:]]*env_default[[:space:]]*=[[:space:]]*//p' "$rule")
+$env_unset
 END
+  return 0
 }
 run_job() { # <build|run> [--sim x] -- command
   local lane=$1; shift
   LANE=$lane
-  local device="" class="" locks="" reserved="" folder_locks="" env_done="" prog rule allowed reason pattern x previous t fd
+  local device="" class="" locks="" reserved="" folder_locks="" env_done="" env_add="" env_unset="" prog rule allowed reason pattern x previous t fd
   if [ "${1:-}" = --sim ]; then
     class=$2; shift 2
     check_resource "$class"
@@ -714,14 +731,14 @@ run_job() { # <build|run> [--sim x] -- command
   fi
 
   # every refusal comes before the check answers, or a request would move and then be lost
-  (rule_env) || exit 2 # a bad rule fails here, not after the wait with the resource held
+  rule_env_read
   [ "$lane" != run ] || reservation_serves "$class"
   if [ -n "$class" ] && [ -n "${BERTH_HOLDS:-}" ] && ! { [ "$lane" = run ] && reservation_alive "$STATE/active.$OWNER.run"; }; then
     locks=$(locks_for "$class")
     case "$*" in *'{udid}'*|*'{id}'*) ;; *) locks=${locks%%$'\n'*} ;; esac
     no_second_device "$class" "$locks"
   fi
-  [ -z "$CHECK" ] || exit 0 # accepted: nothing was taken or written so far
+  [ -z "$_berth_check" ] || exit 0 # accepted: nothing was taken or written so far
   # whoever already reserved the resource uses their own reservation, and only for what it holds
   local mark="$STATE/active.$OWNER.run" held="" use="$STATE/user.$OWNER.$$"
   if [ "$lane" = run ] && reservation_alive "$mark"; then
@@ -750,12 +767,12 @@ run_job() { # <build|run> [--sim x] -- command
     set_of=($folder_locks)
     [ ${#set_of[@]} -le 3 ] || warn "only 3 output folders or tools can be locked at once: the rest is not protected"
     folder_locks=${set_of[*]:0:3}
-    [ -z "$MOVED" ] || drop_others $folder_locks
+    [ -z "$_berth_moved" ] || drop_others $folder_locks
     fd=5
     for t in $folder_locks; do take $fd "$t" "$t"; fd=$((fd - 1)); done
   fi
 
-  [ -z "$MOVED" ] || [ -z "$reserved" ] || drop_others
+  [ -z "$_berth_moved" ] || [ -z "$reserved" ] || drop_others
   if [ -n "$class" ]; then
     locks=$(locks_for "$class")
     if [ -n "$reserved" ]; then
@@ -766,7 +783,7 @@ run_job() { # <build|run> [--sim x] -- command
       local mine="" l
       for l in $locks; do above "$l" && mine=$l; done
       take 8 "$(queue_for "$class")" $locks
-      SETTLED=1
+      _berth_settled=1
       device=${TAKEN#dev-}
       rule_env # the erase and before. commands see it too
       if [ -z "$mine" ]; then
@@ -784,7 +801,9 @@ run_job() { # <build|run> [--sim x] -- command
     take 9 "$lane" $(slots_of "$lane")
     slot=$TAKEN
   fi
-  [ -z "$MOVED" ] || keep_only ""
+  [ -z "$_berth_moved" ] || keep_only ""
+  # the note of a wait between projects: empty, it counts for nothing (the watchdog removes it later)
+  [ -z "$_berth_moved" ] || [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || : > "$BERTH_ROOT_STATE/waits/wait.$$"
   rule_env # after the waits, so a request that moves does not take the variables along
   [ "$lane" = build ] && wait_for_ide
   disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
@@ -896,14 +915,14 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
   local lane=$1 watched=$2 minutes=$3 target=${4:-} device="" locks slot
   active="$STATE/active.$OWNER.$lane"
   LANE=$lane OUTLIVES=1
-  if [ -n "$CHECK" ]; then
+  if [ -n "$_berth_check" ]; then
     [ -z "$target" ] || check_resource "$target" # turned off or removed since: the request stays where it is
     exit 0
   fi
   if [ -n "$target" ]; then
     locks=$(locks_for "$target")
     take 8 "$(queue_for "$target")" $locks
-    SETTLED=1
+    _berth_settled=1
     device=${TAKEN#dev-}
     wipe "$device"
     resource_command before "$device"
@@ -1009,10 +1028,10 @@ prepare() { load; prepare_state; }
 # the name becomes part of file names and of the "owner pid=N" line: no slash, space or =
 owner_name() { printf '%s' "$1" | tr '/=[:space:]' '-'; }
 OWNER=$(owner_name "${BERTH_OWNER:-$(basename "$PWD")-$PPID}")
-if [ -n "$MOVED" ]; then
-  read -r arrival OWNER PREV x <<<"$MOVED"
-  [ "$PREV" != - ] || PREV=""
-  PREV=${PREV//,/ } SKIP="$SKIP$x "
+if [ -n "$_berth_moved" ]; then
+  read -r arrival OWNER _berth_prev x <<<"$_berth_moved"
+  [ "$_berth_prev" != - ] || _berth_prev=""
+  _berth_prev=${_berth_prev//,/ } _berth_skip="$_berth_skip$x "
 fi
 python() { local script=$1; shift; exec python3 -I -B "$DIR/$script" "$@"; }
 
@@ -1038,7 +1057,7 @@ case "$cmd" in
     if [ -n "$machine" ]; then
       . "$DIR/remote.sh"; remote_job "$cmd" "$machine" ${class:+--sim "$class"} "$@"
     else
-      [ -n "$CHECK" ] || start_watchdog
+      [ -n "$_berth_check" ] || start_watchdog
       run_job "$cmd" ${class:+--sim "$class"} "$@"
     fi ;;
   reserve)
