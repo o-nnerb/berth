@@ -41,6 +41,7 @@ class Disks(Sandbox):
         self.assertIn(f'-derivedDataPath {self.cache()}/DerivedData', tested)
         self.assertEqual(self.ran('--', 'cargo', 'build'), f'target={self.cache()}/cargo')
         self.assertEqual(self.ran('--', 'cargo', 'build', CARGO_TARGET_DIR='/mine'), 'target=/mine')
+        self.assertEqual(self.ran('--', 'cargo', 'build', CARGO_TARGET_DIR=''), f'target={self.cache()}/cargo')
 
     def test_what_the_caller_chose_or_what_fails_elsewhere_is_left_alone(self):
         self.add()

@@ -1,5 +1,11 @@
 # Berth
 
+[![Tests](https://github.com/o-nnerb/berth/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/o-nnerb/berth/actions/workflows/main.yml)
+[![Coverage](https://codecov.io/gh/o-nnerb/berth/graph/badge.svg)](https://codecov.io/gh/o-nnerb/berth)
+[![Release](https://img.shields.io/github/v/release/o-nnerb/berth)](https://github.com/o-nnerb/berth/releases/latest)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 A local queue for builds, tests and shared resources, for several sessions (people, agents, scripts) on the same machine, macOS or Linux. A *berth* is a ship's place at the quay: each one waits its turn.
 
 Too much parallelism freezes the machine and ends up slower than running one after another. Berth keeps a fixed number of slots, serves them in arrival order and gives each simulator, emulator, port or database one owner at a time.
@@ -508,3 +514,7 @@ brew untap o-nnerb/berth
 ```
 
 The configuration stays in `~/.config/berth`; delete it if you will not use it again. In projects where you ran `berth init`, remove the hook from `.claude/settings.json` and the block from `CLAUDE.md`.
+
+## License
+
+[MIT](LICENSE).

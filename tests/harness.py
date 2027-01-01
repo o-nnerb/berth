@@ -48,6 +48,8 @@ class Sandbox(unittest.TestCase):
             'BERTH_CORES': '10', 'BERTH_MEMORY_GB': '32',  # 2 build slots, 2 run slots, 5 jobs
             'DIARY': self.diary, 'GATES': self.gates,
         }
+        if os.environ.get('COVERAGE_BASH_DIR'):  # the coverage job in CI traces berth's bash
+            self.env.update({k: os.environ[k] for k in ('COVERAGE_BASH_DIR', 'BASH_ENV')})
         self.put('conf/resources', self.RESOURCES)
         self.processes = []
         self.addCleanup(self.finish)
