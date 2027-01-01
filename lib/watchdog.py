@@ -306,8 +306,12 @@ def check():
         except OSError:
             continue
     newest = max((c for c in copies if not c[1].startswith('.')), default=None)
+    current = read(os.path.join(base, '.current')).split()[:1]  # the installed one, where waiting requests go
     for c in copies:
-        used = c == newest or any(c[2] + os.sep in d['cmd'] for d in procs.values())
+        if c[1].startswith('.') and not c[1].startswith('.new.'):
+            continue
+        paths = (c[2] + os.sep, os.path.realpath(c[2]) + os.sep)  # a moved request names the resolved one
+        used = c == newest or [c[1]] == current or any(x in d['cmd'] for d in procs.values() for x in paths)
         if persists('code:' + c[1], not used and now - c[0] > 600):
             shutil.rmtree(c[2], ignore_errors=True)
 

@@ -16,7 +16,7 @@ class ThroughBrew(Sandbox):
         return f'{self.tmp}/prefix/bin/berth'
 
     def copies(self):
-        return sorted(os.listdir(f'{self.tmp}/code')) if os.path.isdir(f'{self.tmp}/code') else []
+        return sorted(n for n in os.listdir(f'{self.tmp}/code') if not n.startswith('.')) if os.path.isdir(f'{self.tmp}/code') else []
 
     def test_an_upgrade_does_not_take_the_files_of_who_is_in_the_queue(self):
         c, one = self.install(), {'BERTH_BUILD_SLOTS': '1', 'BERTH_CODE': f'{self.tmp}/code'}

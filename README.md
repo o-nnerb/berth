@@ -65,7 +65,7 @@ To update: `brew update` and `brew upgrade berth`, see [updating](#updating-with
 brew upgrade berth
 ```
 
-Homebrew deletes the old version as it installs the new one, so berth does not run from where Homebrew put it: the first command after an install copies it to `~/.local/state/berth/code/<version>`. Who is already in the queue finishes with that copy, and new requests use the new version, in the same queue. `berth status` and the dashboard show the version of each one (`v1.2.0`). The watchdog removes copies nobody uses.
+Homebrew deletes the old version as it installs the new one, so berth does not run from where Homebrew put it: the first command after an install copies it to `~/.local/state/berth/code/<version>`. Jobs already running finish with that copy, and new requests use the new version, in the same queue. Requests still waiting move to the new version as soon as some command has run it (the Claude Code hook usually does), keeping their place in line. These stay where they are: one that already holds a device, one for another machine (`--on`), and one the new version would refuse. Only versions that have this hand over: what waits in 1.1.1 or earlier stays there, and so does everything with `BERTH_CODE=0`. `berth status` and the dashboard show the version of each one (`v1.2.0`). The watchdog removes copies nobody uses.
 
 Two updates need care, once:
 

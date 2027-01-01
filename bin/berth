@@ -26,7 +26,13 @@ case "$root" in
           perl -e 'rename $ARGV[0], $ARGV[1]' "$new" "$copy" # fails if another berth made it first
         rm -rf "$new"
       fi 2>/dev/null
-      [ ! -e "$copy/lib/berth-core.sh" ] || root=$copy # if it cannot be written, run where it is
+      if [ -e "$copy/lib/berth-core.sh" ]; then # if it cannot be written, run where it is
+        root=$copy
+        # the installed version, for who is waiting in another: its copy, and the hand-overs (MOVE) it takes
+        now="$version-$stamp 1" was=""
+        [ ! -e "$base/.current" ] || read -r was <"$base/.current"
+        [ "$was" = "$now" ] || { echo "$now" >"$base/.current.$$" && mv -f "$base/.current.$$" "$base/.current"; } 2>/dev/null
+      fi
     fi ;;
 esac
 exec "$root/lib/berth-core.sh" "$@"

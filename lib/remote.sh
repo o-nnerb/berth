@@ -72,6 +72,7 @@ remote_job() { # <build|run> <machine> [--sim x] -- command
   key=$(copy_key)
   base="$home/berth-remote/$key"; src="$base/src"; data="$base/dd"
   # one job per folder and machine at a time, so a copy never changes under a running build
+  SETTLED=1 # it does not move: the new version would have to reach the machine again, and might not
   take 5 "remote-$machine-$key" "remote-$machine-$key"
 
   min=${BERTH_REMOTE_MIN_DISK_GB:-$(cfg BERTH_REMOTE_MIN_DISK_GB remote_min_disk_gb 10)}
