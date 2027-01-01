@@ -356,7 +356,7 @@ async function refresh(){
     $('watchdog').replaceChildren(
       el('div',w.alerts.length?'bad':w.running?'ok':'muted',w.alerts.length?'● '+w.alerts.length+' alert(s)':w.running?'● nothing wrong':'○ stopped (it starts with the next request to the queue)'),
       ...w.alerts.map(a=>el('div','bad',a)),
-      ...(e.older?[el('div','bad','● '+e.older+(e.older>1?' jobs are':' job is')+' on a lower version than the dashboard')]:[]),...w.fixes.map(c=>el('div','muted','fixed '+c)));
+      ...(e.older?[el('div','warn','● '+e.older+(e.older>1?' jobs are':' job is')+' on a lower version than the dashboard')]:[]),...w.fixes.map(c=>el('div','muted','fixed '+c)));
     $('block-outside').hidden=!e.outside.length;
     $('outside').replaceChildren(...e.outside.map(f=>el('div','warn',f.command+' · for '+f.age+' · started by '+f.parent)));
     const h=$('history');
