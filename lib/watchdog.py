@@ -380,6 +380,19 @@ def check():
 
 
 last_cleanup = [0.0]
+last_purge = [0.0]
+
+
+def call_purge():
+    """Only for disks added with --purge-after or --max; at most once an hour."""
+    if time.time() - last_purge[0] < 3600:
+        return
+    entries = common.pairs(os.path.join(common.ROOT_CONF, 'disks'))
+    if not any(key.endswith(('.purge_hours', '.max_gb')) for key in entries):
+        return
+    last_purge[0] = time.time()
+    with open(os.path.join(STATE, 'cleanup.log'), 'a') as out:
+        subprocess.Popen([sys.executable, '-I', '-B', os.path.join(common.LIB, 'disks.py'), 'purge', '--delete'], stdout=out, stderr=out)
 
 
 def call_cleanup():
@@ -448,6 +461,7 @@ def main():
             alerts, active, fixes = check()
             publish(alerts, fixes)
             call_cleanup()
+            call_purge()
         except FileNotFoundError:
             if not os.path.isdir(STATE):  # the state is gone: nothing to watch
                 return
