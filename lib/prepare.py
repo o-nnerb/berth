@@ -30,6 +30,7 @@ def config_template():
 # lock_options=
 # disabled_rules=
 # disabled_devices=
+# disabled_events=
 # disabled_cleanup=
 # remote_min_disk_gb=10
 # cleanup=0

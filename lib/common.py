@@ -134,7 +134,8 @@ def run_command(definition, field, **env):
     if not command:
         return None
     return subprocess.run(['/bin/sh', '-c', definition.get('prelude', '') + '\n' + command],
-                          env={**os.environ, 'BERTH_SHARE': os.path.join(LIB, '..', 'share'), **env},
+                          env={**os.environ, 'BERTH_SHARE': os.path.join(LIB, '..', 'share'),
+                               'dir': os.path.dirname(definition.get('file', '')), **env},
                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
