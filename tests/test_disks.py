@@ -134,6 +134,30 @@ class Disks(Sandbox):
         self.wait_start('a')
         self.wait_start('b')
 
+    def test_a_build_that_fails_does_not_move_the_tests(self):
+        self.add()
+        self.ran('--disk', 'none', '--', 'xcodebuild', 'build', '-scheme', 'App')
+        self.fake('xcodebuild', 'printf "%s\\n" "$*" >> "$DIARY"; case "$*" in *broken*) exit 1 ;; esac\n')
+        self.ran('--', 'xcodebuild', 'build', '-scheme', 'broken', rc=1)
+        self.assertNotIn(self.data, self.ran('--', 'xcodebuild', 'test-without-building', '-scheme', 'App', lane='run'))
+
+    def test_a_build_waits_for_the_tests_reading_its_folder(self):
+        self.add()
+        self.fake('xcodebuild', 'echo "start $BERTH_OWNER" >> "$DIARY"; i=0\n'
+                                'while [ ! -e "$GATES/$BERTH_OWNER" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n')
+        self.launch('t', 'run', '--', 'xcodebuild', 'test-without-building', '-scheme', 'App', cwd=self.project)
+        self.wait_start('t')
+        self.launch('b', 'build', '--', 'xcodebuild', 'build', '-scheme', 'App', cwd=self.project)
+        self.wait_queued('b')
+        self.assertNotIn('start b', self.get('diary'))
+        self.open_gate('t'), self.wait_start('b')
+        # and the other way round
+        self.launch('u', 'run', '--', 'xcodebuild', 'test-without-building', '-scheme', 'App', cwd=self.project)
+        self.wait_for(lambda: 'waiting for the build writing this folder' in self.get('u.out'), 'u to wait')
+        self.assertNotIn('start u', self.get('diary'))
+        self.open_gate('b'), self.wait_start('u')
+        self.open_gate('u')
+
     def test_two_purges_do_not_delete_more_than_asked(self):
         self.add('data', None, '--max', '1')
         for n in range(3):

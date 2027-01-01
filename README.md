@@ -90,7 +90,7 @@ Two updates need care, once:
 | `berth setup --create --old ios=18.6` | adds class `iphone18`, erased on every use |
 | `berth setup --reset` | starts over, keeping `resources.previous` |
 
-A shared simulator goes back to light mode and the default text size, and is shut down after use. To leave yours alone, use `--create`. Setup does not create AVDs: create them in Android Studio and run `berth setup`.
+A shared simulator goes back to light mode and the default text size, and is shut down after use. A shared emulator goes back to light mode and the default text, screen size and density, has its logcat cleared and is shut down; installed apps stay. Inside the job, `ANDROID_SERIAL` is the leased emulator. To leave yours alone, use `--create`. Setup does not create AVDs: create them in Android Studio and run `berth setup`.
 
 ## Use
 
@@ -251,7 +251,8 @@ Each folder you run from gets its own, `<disk>/berth-cache/<project>/<folder>-<n
 An option you pass yourself wins. Anything that looks for results in `.build`, `target` or Xcode's DerivedData has to look on the disk instead: write `{disk}` (the job's folder) or `{dd}` (its `DerivedData`) in the command and berth fills in the path.
 
 - `--disk <name>` picks one, and fails if it is not there or is full. `--disk none` leaves the tool alone. Commands that only ask something, and `xcodebuild` without `-scheme`, are never redirected.
-- `test-without-building` follows the last build from the same folder: to its disk, even if that filled up since, or to the tool's own folder. If that disk is not there, it fails.
+- `test-without-building` follows the last build that succeeded in the same folder: to its disk, even if that filled up since, or to the tool's own folder. If that disk is not there, it fails.
+- Tests reading a build on a disk hold its folder: they run together, and a new build of that folder waits for all of them (also the ones still queued).
 - A `${dd}` of your script is left alone. With `--on`, the other machine uses its own disks, and `{dd}` is the folder of the remote copy.
 - **External disks on macOS:** the system asks before a program reads another volume, and a test runner cannot show the question. If tests built there fail to load ("the executable couldn't be located"), give Xcode Full Disk Access in System Settings > Privacy & Security.
 - Which commands are redirected is set in the [tool rules](#tool-rules): `disk`, `disk_env`, `disk_folder`, `disk_when`, `disk_unless` and `disk_present`.
@@ -366,6 +367,7 @@ guard=build
 | `lane` | `build` or `run`; refuses the command in the other |
 | `reason` | text of the refusal |
 | `forbidden=1` | always refused |
+| `forbid_pattern`, `forbid_reason` | refuses a command whose text matches one of the patterns (separated by `\|`) |
 | `jobs` | option appended, with `{jobs}` |
 | `jobs_present` | if the command already has one of these, nothing is appended |
 | `env` | `NAME=value`, with `{jobs}`, appended to what the variable already has; may repeat |
@@ -415,6 +417,7 @@ berth resource add headset hmd-1
 | `match` | ids of this kind (shell patterns) |
 | `title` | heading on the dashboard |
 | `prelude` | shell line run before each command, to find the SDK |
+| `env` | one `NAME=value`, with `{id}`, set for the job that got the device |
 | `reset` | after each use of a shared device |
 | `shutdown` | after use, if nobody is waiting |
 | `erase` | before and after each use, for classes listed in `disposable=` |

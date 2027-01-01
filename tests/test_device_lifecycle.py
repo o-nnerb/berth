@@ -47,3 +47,22 @@ class Lifecycle(Sandbox):
         self.assertIn('was not tidied after its last use', out)
         self.assertEqual(self.noted(), ['before', 'after', 'before', 'ran', 'after'])
         self.assertNotIn('was not tidied', self.berth('run', '--resource', 'thing', '--', 'true'))
+
+
+class Android(Sandbox):
+    def test_the_job_talks_to_its_emulator_which_is_reset_after(self):
+        self.put('conf/resources', 'android=emulator-5554\n')
+        self.berth('run', '--sim', 'android', '--', 'sh', '-c', 'echo "serial=$ANDROID_SERIAL" >> "$DIARY"',
+                   ANDROID_SERIAL='another')
+        self.assertIn('serial=emulator-5554', self.get('diary'))
+        adb = self.get('fakes/adb.log')
+        self.assertIn('-s emulator-5554 shell cmd uimode night no; settings put system font_scale 1.0', adb)
+        self.assertIn('-s emulator-5554 logcat -c', adb)
+
+    def test_gradle_tasks_that_use_a_device_are_refused(self):
+        self.fake('gradlew')
+        for task in (':app:connectedCheck', 'installDebug', 'uninstallAll installFreeRelease',
+                     'pixelDebugDeviceAndroidTest', 'connectedAndroidDeviceTest'):
+            self.assertIn('use a device', self.berth('build', '--', 'gradlew', *task.split(), rc=2), task)
+        for task in ('assembleDebugAndroidTest', 'assembleAndroidDeviceTest', 'installDist', 'check'):
+            self.berth('build', '--', 'gradlew', task)

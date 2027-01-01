@@ -261,6 +261,15 @@ device_command() { # <id> <field>: run that command of its kind; $id, $port, $na
 $cmd" </dev/null
 }
 
+device_env() { # <id>: the variable its kind gives the job, NAME=value with {id}
+  local f line
+  f=$(kind_of "$1") || return 0
+  line=$(field "$f" env)
+  [ -n "$line" ] || return 0
+  export "${line//\{id\}/$1}"
+  device_var=${line%%=*} # it wins over the caller's: the job got this device
+}
+
 disposable() { # only a configured resource whose kind can be erased: before and after each use
   local c f
   f=$(kind_of "$1") && [ -n "$(field "$f" erase)" ] || return 1
@@ -668,6 +677,15 @@ wait_group() { # <process group>: it was told to stop; after KILL_AFTER seconds 
   kill -KILL -- "-$1" 2>/dev/null
 }
 
+read_folder() { # <lock>: tests share it, so they run together; a build of that folder waits for all of them
+  above "$1" && return 0
+  local told=""
+  exec 6>>"$STATE/$1.lock"
+  until flock_fd 6 5; do # shared, without blocking
+    [ -n "$told" ] || { warn "waiting for the build writing this folder ($(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
+    sleep "$POLL"
+  done
+}
 real_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; } # it may not exist yet
 
 reservation_serves() { # <class or nothing>: refuses a resource that is not the one this owner reserved
@@ -836,7 +854,7 @@ hold_disk() { # the folder, with a shared lock on its marker for as long as the 
   done
   touch -c "$marker"
 }
-note_disk() { # for a build: where its tests will find it
+note_disk() { # for a build that worked: where its tests will find it
   [ -z "$disk_note" ] || [ "$LANE" != build ] || echo "${disk_name:-none}" >"$disk_note"
 }
 
@@ -874,7 +892,11 @@ run_job() { # <build|run> [--sim x] -- command
     [ "$(field "$rule" forbidden)" = 1 ] && die "${reason:-command refused by rule ${rule##*/}}"
     pattern=$(field "$rule" forbid_pattern)
     if [ -n "$pattern" ]; then
-      case "$*" in $pattern) die "$(field "$rule" forbid_reason)" ;; esac
+      local patterns
+      IFS='|' read -ra patterns <<<"$pattern" # several, separated by |
+      for x in ${patterns[@]+"${patterns[@]}"}; do
+        case "$*" in $x) die "$(field "$rule" forbid_reason)" ;; esac
+      done
     fi
     allowed=$(field "$rule" lane)
     [ -z "$allowed" ] || [ "$allowed" = "$lane" ] || die "${reason:-that command belongs in the $allowed lane}"
@@ -951,8 +973,11 @@ run_job() { # <build|run> [--sim x] -- command
     for t in $folder_locks; do take $fd "$t" "$t"; fd=$((fd - 1)); done
   fi
 
+  # tests reading a build on a disk hold its folder from here to their end
+  [ -z "$disk_unlocked" ] || read_folder "dir-$(printf %s "$(real_path "$disk_unlocked")" | cksum | cut -d' ' -f1)"
+
   [ -z "$_berth_moved" ] || [ -z "$reserved" ] || drop_others
-  local fresh=""
+  local fresh="" device_var=""
   if [ -n "$class" ]; then
     locks=$(locks_for "$class")
     if [ -n "$reserved" ]; then
@@ -971,6 +996,7 @@ run_job() { # <build|run> [--sim x] -- command
     for x in "$@"; do x=${x//\{udid\}/$device}; args+=("${x//\{id\}/$device}"); done
     set -- "${args[@]}"
     export BERTH_UDID=$device BERTH_ID=$device
+    device_env "$device"
   fi
   local slot=""
   if [ -z "$reserved" ]; then
@@ -982,7 +1008,6 @@ run_job() { # <build|run> [--sim x] -- command
   [ -z "$_berth_moved" ] || [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || : > "$BERTH_ROOT_STATE/waits/wait.$$"
   rule_env # after the waits, so a request that moves does not take the variables along
   [ -z "$fresh" ] || prepare_device "$fresh" # the erase and before. commands see the rule's variables too
-  note_disk
   [ "$lane" = build ] && wait_for_ide
   disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
   [ "$lane" = run ] && export BERTH_NO_BUILD=1
@@ -1021,7 +1046,7 @@ run_job() { # <build|run> [--sim x] -- command
   local _berth_cmd _berth_job=("$holds" "$children" "${BERTH_CHAIN:-} $PROJECT") _berth_ruled="" x
   _berth_cmd=(${niced[@]+"${niced[@]}"} "$@")
   while IFS= read -r x; do _berth_ruled="$_berth_ruled ${x%%=*}"; done <<<"$env_add" # the rule appends to these
-  _berth_ruled="$_berth_ruled ${disk_env%%=*}" # and this points at the disk
+  _berth_ruled="$_berth_ruled ${disk_env%%=*} $device_var" # and these point at the disk and the device
   set -m
   (
     caller_env "$_berth_ruled"
@@ -1041,7 +1066,7 @@ run_job() { # <build|run> [--sim x] -- command
         kill -TERM -- "-$job"; wait_group $job; break
       fi
       sleep 1
-    done ) 3>&- 4>&- 5>&- 7>&- 8>&- 9>&- &
+    done ) 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &
   timer=$!
   set +m
   # a signal that came while the job was being made may not have reached it: send it again, and insist
@@ -1057,6 +1082,8 @@ run_job() { # <build|run> [--sim x] -- command
   fi
   kill -- -$timer 2>/dev/null
   rm -f "$STATE/job.$$"
+  [ "$rc" != 0 ] || note_disk
+  [ -z "$disk_unlocked" ] || exec 6>&-
   [ -z "$disk_root" ] || { touch -c "$disk_root/.berth-cache"; exec 7>&-; } # its age counts from here
   local spent=$(($(date +%s) - start))
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$lane" "$OWNER" "$spent" "$rc" "$what" >> "$STATE/history.tsv"
