@@ -1,6 +1,4 @@
 """What the watchdog does with each kind of leftover, with the process table made up."""
-import os
-
 from test_watchdog_cleanup import InProcess
 
 # a process table of our own: {pid: (command, cpu, age, state)}, all children of nobody unless said
