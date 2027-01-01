@@ -724,11 +724,12 @@ END
   # the job has its own process group, so reading the terminal would suspend it, with the slot held
   [ ! -t 0 ] || exec </dev/null
   trap '' TTIN TTOU # nor /dev/tty: ignored, which the job inherits, the read fails instead of suspending it
+  # told to stop before there is a job: none of it starts. A signal sent to a process just made can be lost
+  [ -z "$cancelled" ] || set -- true
   set -m
   BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
   job=$!
   echo "$job" > "$STATE/job.$$" # its process group: still there if berth is killed
-  [ -z "$cancelled" ] || kill -TERM -- "-$job" 2>/dev/null # the signal came before there was a job to send it to
   # the time limit: it goes away with the job, so that a killed berth leaves nothing that would signal later
   ( end=$((SECONDS + TIMEOUT_MIN * 60))
     while kill -0 -- "-$job" 2>/dev/null; do
@@ -740,6 +741,8 @@ END
     done ) 3>&- 4>&- 5>&- 8>&- 9>&- &
   timer=$!
   set +m
+  # a signal that came while the job was being made may not have reached it: send it again, and insist
+  [ -z "$cancelled" ] || { kill -TERM -- "-$job" 2>/dev/null; wait_group $job 2>/dev/null; }
   wait $job 2>/dev/null; rc=$? # quiet: bash would print "Killed" with the whole command line
   local over=""
   [ $(($(date +%s) - start)) -lt $((TIMEOUT_MIN * 60)) ] || over=124
