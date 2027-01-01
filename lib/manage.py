@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """berth config, berth resource and berth rule: change slots, resources and rules without editing files."""
-import argparse, fnmatch, os, sys
+import argparse, contextlib, fnmatch, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common, configfiles
@@ -12,6 +12,7 @@ KEYS = {
     'jobs': ('cores per build', None, 1),
     'timeout_min': ('minutes before a job is stopped', '60', 1),
     'kill_after_s': ('seconds a stopped job has to end before it is killed', '10', 1),
+    'command_timeout_s': ('seconds a device command, or your before./after. one, has to return', '300', 1),
     'disk_risk_gb': ('free GB below which the disk is at risk', '20', 0),
     'disk_target_gb': ('free GB at which cleanup stops', 'twice the risk', 0),
     'disk_critical_gb': ('free GB below which cleanup also deletes download caches', 'half the risk', 0),
@@ -67,6 +68,12 @@ def config(args):
         fail(f'{o.key} must be a whole number, at least {minimum}')
     if '\n' in o.value:
         fail('the value cannot contain a line break')
+    if o.key == 'jobs_use':
+        import projects
+        if o.value not in projects.names():
+            fail(f'unknown project: {o.value} (berth project list)')
+    if o.key == 'port' and int(o.value) > 65535:
+        fail('port must be at most 65535')  # B5
     configfiles.change_config({o.key: o.value, **drop})
     print(f'{o.key} = {o.value}')
 
@@ -223,6 +230,8 @@ def rule(args):
 if __name__ == '__main__':
     command, rest = sys.argv[1], sys.argv[2:]
     try:
-        {'config': config, 'resource': resource, 'rule': rule}[command](rest)
+        writes = rest[:1] not in ([], ['list'])
+        with configfiles.locked() if writes else contextlib.nullcontext():
+            {'config': config, 'resource': resource, 'rule': rule}[command](rest)
     except KeyboardInterrupt:
         sys.exit(130)

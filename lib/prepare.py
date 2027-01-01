@@ -7,7 +7,7 @@
   berth setup --reset            start the resources over (the previous file is kept)
   berth setup --dry-run          show what it would do, without writing or creating
 """
-import argparse, os, shutil, sys
+import argparse, glob, os, shutil, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common, configfiles
@@ -22,6 +22,7 @@ def config_template():
 # jobs={v('BERTH_JOBS', '4')}
 # timeout_min=60
 # kill_after_s=10
+# command_timeout_s=300
 # disk_risk_gb=20
 # port=8770
 # notify=1
@@ -36,14 +37,34 @@ def config_template():
 """
 
 
+def elsewhere():
+    """The devices of the other projects (ids, and names such as the AVD): two queues do not see each other's locks."""
+    files = [os.path.join(common.ROOT_CONF, 'resources'), *glob.glob(os.path.join(common.ROOT_CONF, 'projects', '*', 'resources'))]
+    mine = os.path.realpath(common.RESOURCES)
+    names = [kind['name_key'] for kind in common.device_kinds() if kind.get('name_key')]
+    ids, taken_names = [], []
+    for path in files:
+        if os.path.realpath(path) == mine:
+            continue
+        for key, value in common.pairs(path).items():
+            if any(key.startswith(n + '.') for n in names):
+                taken_names.append(value)
+            elif '.' not in key and key not in ('disposable', 'disabled'):
+                ids += value.split()
+    return ids, taken_names
+
+
 def detect(o, current, classes, old, changes, warnings, notes):
     """Each device kind says what is on this machine, one line each, tab separated:
     resource <class> <id> | set <key> <value> | disposable <class> | say <text> | warn <text>"""
     configured = [(c, i) for c, ids in classes.items() for i in ids]
+    other_ids, other_names = elsewhere()
     for kind in common.device_kinds():
         taken = [i for _, i in configured] + [i for c, v in changes.items() if c != 'disposable' and '.' not in c for i in v.split()]
         name_key = kind.get('name_key')
         names = [v for k, v in current.items() if name_key and k.startswith(name_key + '.')]
+        names += other_names
+        taken += other_ids
         r = common.run_command(
             kind, 'detect', BERTH_CREATE='1' if o.create else '0', BERTH_DRY_RUN='1' if o.dry_run else '0',
             BERTH_WANTED=str(int(common.number('BERTH_RUN_SLOTS', 'run_slots', 1))),
@@ -107,7 +128,13 @@ def main():
         configfiles.write_text(common.config_file(), config_template())
         print('wrote', common.config_file())
     if o.reset and os.path.exists(common.RESOURCES):
-        shutil.move(common.RESOURCES, common.RESOURCES + '.previous')
+        previous = common.RESOURCES + '.previous'
+        if os.path.exists(previous):  # an older one is numbered, never overwritten
+            n = 1
+            while os.path.exists(f'{previous}.{n}'):
+                n += 1
+            os.replace(previous, f'{previous}.{n}')
+        shutil.move(common.RESOURCES, previous)
         print('previous file at', common.RESOURCES + '.previous')
     if changes or not os.path.exists(common.RESOURCES):
         configfiles.change_resources(changes)
@@ -116,6 +143,7 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        with configfiles.locked():
+            main()
     except KeyboardInterrupt:
         sys.exit(130)

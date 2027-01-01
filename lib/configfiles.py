@@ -1,7 +1,7 @@
 """Writing the configuration files: only the requested lines change, comments stay."""
-import os
+import contextlib, fcntl, os
 
-from common import RESOURCES, config_file, pairs
+from common import RESOURCES, ROOT_CONF, config_file, pairs
 
 RESOURCES_HEADER = """# Shared resources. One class per line, items separated by spaces:
 #   iphone=UDID1 UDID2          iOS simulators
@@ -12,6 +12,16 @@ RESOURCES_HEADER = """# Shared resources. One class per line, items separated by
 #   disabled=...                items that stay listed but are not used
 #   disposable=...              iOS simulator classes that berth ERASES before and after each use
 """
+
+
+@contextlib.contextmanager
+def locked():
+    """Hold it from reading a file to writing it back, or what another command wrote in between is lost.
+    One lock for every project. Not reentrant."""
+    os.makedirs(ROOT_CONF, exist_ok=True)
+    with open(os.path.join(ROOT_CONF, '.lock'), 'a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def write_text(path, text):

@@ -1,5 +1,5 @@
 """Installed the way brew does it (command through a link), the state folder and the dashboard."""
-import json, os, shutil, socket, stat, unittest, urllib.request
+import json, os, shutil, socket, stat, threading, unittest, urllib.request
 
 from harness import IPHONE1, ROOT, Sandbox
 
@@ -87,7 +87,7 @@ class Dashboard(Sandbox):
         dashboard = self.launch('dashboard', 'dashboard', '--foreground', **one)
         self.addCleanup(dashboard.terminate)
         self.wait_for(self.up, 'the dashboard to start')
-        state = self.get_json('state')
+        state = self.get_json('state?key=' + self.get('state/dashboard.key'))
         slots = {v['name']: v for v in state['slots']}
         self.assertEqual(slots['build']['owner'], 'a')
         self.assertEqual([x['who'] for x in slots['build']['waiting']], ['b'])
@@ -96,6 +96,33 @@ class Dashboard(Sandbox):
         self.assertEqual(slots['tv']['group'], 'group:Living room')
         self.assertIn('port#2 · off', slots)
         dashboard.terminate()
+
+    def test_the_state_needs_the_key(self):
+        dashboard = self.launch('dashboard', 'dashboard', '--foreground')
+        self.addCleanup(dashboard.terminate)
+        self.wait_for(self.up, 'the dashboard to start')
+        for path in ('state', 'state?key=', 'state?key=wrong'):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.get_json(path)
+        self.assertIn(f'?key={self.get("state/dashboard.key")}', self.get('dashboard.out'))
+        dashboard.terminate()
+
+    def test_a_port_taken_by_something_that_is_not_http(self):
+        other = socket.socket()
+        self.addCleanup(other.close)
+        other.bind(('127.0.0.1', self.port))
+        other.listen()
+
+        def answer():
+            try:
+                while True:
+                    c = other.accept()[0]
+                    c.sendall(b'not http\r\n'), c.close()
+            except OSError:
+                pass
+        threading.Thread(target=answer, daemon=True).start()
+        self.addCleanup(self.stop_it)
+        self.assertIn(f'http://localhost:{self.port + 1}/', self.berth('dashboard', '--no-open'))
 
     def test_page_is_served_and_other_hosts_are_refused(self):
         dashboard = self.launch('dashboard', 'dashboard', '--foreground')

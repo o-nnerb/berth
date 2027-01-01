@@ -8,6 +8,13 @@
 SSH_OPTIONS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30)
 MACHINES=$CONF/remotes
 
+lock_machines() { # held until this command ends; the same lock the Python writers take
+  local root=${BERTH_ROOT_CONFIG:-$CONF}
+  mkdir -p "$root" "$CONF" || die "cannot write to $CONF"
+  exec 6>>"$root/.lock"
+  flock_fd 6 2
+}
+
 addresses_of() { sed -n "s/^$1=//p" "$MACHINES" 2>/dev/null | tail -1; }
 check_name() { case "$1" in ''|*[!A-Za-z0-9_-]*) die "invalid machine name '$1' (letters, numbers, - and _)" ;; esac; }
 check_address() { case "$1" in ''|-*|*[!A-Za-z0-9._@:-]*) die "invalid address '$1' (use user@host)" ;; esac; }
@@ -93,14 +100,20 @@ exec berth$([ "$PROJECT" = default ] || printf ' --project %s' "$PROJECT") $lane
   on_machine "$script" &
   ssh_job=$!
   # losing the connection does not stop the job over there, so ask for it
-  trap 'on_machine "kill -TERM \"\$(cat $(printf %q "$base/job"))\" 2>/dev/null" >/dev/null 2>&1; kill $ssh_job 2>/dev/null; exit 130' INT TERM HUP
+  local stop="p=\$(cat $(printf %q "$base/job") 2>/dev/null)
+case \"\$([ -z \"\$p\" ] || ps -ww -p \"\$p\" -o command=)\" in *berth*) kill -TERM \"\$p\" ;; esac"
+  trap 'on_machine "$stop" >/dev/null 2>&1; kill $ssh_job 2>/dev/null; exit 130' INT TERM HUP
   wait $ssh_job; rc=$?
   trap - INT TERM HUP
   release 5 "remote-$machine-$key"
   exit $rc
 }
 
-remote_status() { reach "$1"; echo "== $1 ($ADDRESS)"; on_machine 'berth status'; }
+remote_status() {
+  reach "$1"
+  echo "== $1 ($ADDRESS)"
+  on_machine "berth$([ "$PROJECT" = default ] || printf ' --project %s' "$PROJECT") status"
+}
 
 remote_command() {
   local action=${1:-list} name a list home base
@@ -112,11 +125,12 @@ remote_command() {
       name=${1:?name the machine}; shift; check_name "$name"
       [ $# -gt 0 ] || die "give at least one address: berth remote add $name user@host"
       for a in "$@"; do check_address "$a"; done
-      mkdir -p "$CONF"
+      lock_machines
       { grep -v "^$name=" "$MACHINES" 2>/dev/null; echo "$name=$*"; } > "$MACHINES.tmp" && mv "$MACHINES.tmp" "$MACHINES"
       echo "$name: $*" ;;
     rm)
       name=${1:?name the machine}; check_name "$name"
+      lock_machines
       [ -n "$(addresses_of "$name")" ] || die "unknown machine '$name'"
       { grep -v "^$name=" "$MACHINES"; } > "$MACHINES.tmp"; mv "$MACHINES.tmp" "$MACHINES"
       echo "removed $name" ;;

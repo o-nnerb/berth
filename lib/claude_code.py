@@ -16,7 +16,16 @@ HOOK_COMMAND = 'berth hook pre-tool-use'
 CLAUDE_DIR = '.claude'
 BEGIN, END = '<!-- berth:begin -->', '<!-- berth:end -->'
 WRAPPERS = ('env', 'time', 'timeout', 'gtimeout', 'nice', 'nohup', 'xcrun', 'caffeinate', 'command', 'exec',
-            'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{')
+            'sudo', 'doas', 'xargs', 'stdbuf', 'if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{')
+# the options of a wrapper whose value is the next word, which is then not the program
+VALUE_OPTIONS = {
+    'env': ('-u', '-C', '--unset', '--chdir'), 'sudo': ('-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-T', '-U'),
+    'doas': ('-u', '-C'), 'xargs': ('-I', '-n', '-P', '-L', '-d', '-s', '-E', '-a'), 'nice': ('-n',),
+    'xcrun': ('--sdk', '--toolchain', '-sdk', '-toolchain'), 'timeout': ('-s', '-k', '--signal', '--kill-after'),
+    'gtimeout': ('-s', '-k', '--signal', '--kill-after'), 'time': ('-o', '-f'), 'exec': ('-a',),
+}
+DURATION = re.compile(r'\d+(\.\d+)?[smhd]?')
+SHELL_COMMAND = re.compile(r'-[A-Za-z]*c[A-Za-z]*')  # -c, -lc, -ec, -euxc...
 HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(["\']?)([A-Za-z_]\w*)\1')
 
 
@@ -108,29 +117,35 @@ def heavy(program, args, rules):
 def unqueued(line, rules, depth=0):
     """The first heavy command in a shell line that does not go through berth."""
     for words in segments(line):
-        skip = wrapped = False
+        skip, wrapper = False, None
         while words:
             first = words[0]
             if first.startswith('BERTH_SKIP='):
                 skip = True
-            assignment = not first.startswith('-') and '=' in first
-            option = wrapped and (first.startswith('-') or first.isdigit())
-            if os.path.basename(first) in WRAPPERS:
-                wrapped = True
-            elif not (assignment or option):
+            name = os.path.basename(first)
+            used = 1
+            if name in WRAPPERS:
+                wrapper = name
+            elif first.startswith('-') and wrapper:
+                used = 2 if first in VALUE_OPTIONS.get(wrapper, ()) else 1
+            elif not ((not first.startswith('-') and '=' in first) or (wrapper and DURATION.fullmatch(first))):
                 break
-            words = words[1:]
+            words = words[used:]
         if skip or not words:
             continue
         program, args = os.path.basename(words[0]), words[1:]
-        if program in ('bash', 'sh', 'zsh') and args:
-            if args[0] in ('-c', '-lc') and len(args) > 1 and depth < 3:
-                found = unqueued(args[1], rules, depth + 1)
-                if found:
-                    return found
+        if program in ('bash', 'sh', 'zsh'):
+            options = 0
+            while options < len(args) and args[options].startswith('-') and not SHELL_COMMAND.fullmatch(args[options]):
+                options += 1
+            if options < len(args) and SHELL_COMMAND.fullmatch(args[options]):
+                if len(args) > options + 1 and depth < 3:
+                    found = unqueued(args[options + 1], rules, depth + 1)
+                    if found:
+                        return found
                 continue
-            if not args[0].startswith('-'):
-                program, args = os.path.basename(args[0]), args[1:]
+            if options < len(args):
+                program, args = os.path.basename(args[options]), args[options + 1:]
         if program in ('npx', 'bunx') and args:
             program, args = os.path.basename(args[0]), args[1:]
         if program == 'berth':

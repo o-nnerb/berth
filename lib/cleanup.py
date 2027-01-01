@@ -97,6 +97,8 @@ def grab(lock):
         try:
             held.append(open(os.path.join(state, lock + '.lock'), 'a'))
             fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.fstat(held[-1].fileno()).st_ino != os.stat(held[-1].name).st_ino:  # removed while being opened
+                raise OSError
         except OSError:
             close(held)
             return None

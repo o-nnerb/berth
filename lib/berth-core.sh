@@ -61,7 +61,10 @@ default_state() {
 select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
   local current=${BERTH_INSTANCE:-} root state
   PROJECT=${1:-${BERTH_PROJECT:-default}}
-  case "$PROJECT" in ''|[!A-Za-z]*|*[!A-Za-z0-9_-]*) die "invalid project name '$PROJECT'" ;; esac
+  case "$PROJECT" in ''|[!A-Za-z]*|*[!A-Za-z0-9_-]*)
+    [ "$3" = hook ] || die "invalid project name '$PROJECT'"
+    PROJECT=default ;;
+  esac
   root=${BERTH_ROOT_CONFIG:-${BERTH_CONFIG:-$HOME/.config/berth}}
   state=${BERTH_ROOT_STATE:-${BERTH_STATE:-$(default_state)}}
   # coming from a job of another project: what that one exported does not apply here
@@ -87,11 +90,11 @@ select_project() { # <name, may be empty> <must it exist: 1 or 0> <command>
 
 cfg() { # <environment variable> <file key> <default>: environment, then file, then default
   local v=${!1:-}
-  [ -n "$v" ] || v=$(sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$CONF/config" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//')
+  [ -n "$v" ] || v=$(field "$CONF/config" "$2")
   printf '%s\n' "${v:-$3}"
 }
-number() { # <name> <value> <minimum> <default>: leaves the number in NUM
-  case "$2" in ''|*[!0-9]*) ;; *) [ "$2" -ge "$3" ] && { NUM=$2; return 0; } ;; esac
+number() { # <name> <value> <minimum> <default>: leaves the number in NUM (08 is eight, not bad octal)
+  case "$2" in ''|*[!0-9]*) ;; *) [ "$((10#$2))" -ge "$3" ] && { NUM=$((10#$2)); return 0; } ;; esac
   [ -n "${TOLERATE:-}" ] || die "$1 must be a whole number, at least $3 (got '$2')"
   warn "invalid $1 ('$2'): using $4"
   NUM=$4
@@ -119,6 +122,7 @@ load() {
   number jobs "$(cfg BERTH_JOBS jobs "$j")" 1 "$j"; JOBS=$NUM
   number timeout_min "$(cfg BERTH_TIMEOUT_MIN timeout_min 60)" 1 60; TIMEOUT_MIN=$NUM
   number kill_after_s "$(cfg BERTH_KILL_AFTER_S kill_after_s 10)" 1 10; KILL_AFTER=$NUM
+  number command_timeout_s "$(cfg BERTH_COMMAND_TIMEOUT_S command_timeout_s 300)" 1 300; COMMAND_TIMEOUT=$NUM
   number disk_risk_gb "$(cfg BERTH_DISK_RISK_GB disk_risk_gb 20)" 0 20; DISK_RISK=$NUM
   LOCK_OPTIONS=$(cfg BERTH_LOCK_OPTIONS lock_options "") # empty: what the rules say
   WAIT_FOR_IDE=$(cfg BERTH_WAIT_FOR_IDE wait_for_ide "$(cfg BERTH_WAIT_FOR_XCODE wait_for_xcode 1)") # xcode: the old name
@@ -189,12 +193,39 @@ kind_of() { # <id>: the definition whose match pattern fits the id
   done <<<"$(definitions devices disabled_devices BERTH_DISABLED_DEVICES)"
   return 1
 }
+# A command of yours or of a device kind that never returns would hold the slot for good. After the limit it
+# and what it started are killed. It stays in this process group, so Ctrl+C reaches it; what it leaves
+# running when it returns (a server) is not touched. QUIET=1 drops its output, not the warning.
+limited() { # <name for the warning> <command...>
+  perl -e '
+    my ($limit, $what) = splice @ARGV, 0, 2;
+    my $child = fork() // die "berth: fork: $!\n";
+    if (!$child) {
+      if ($ENV{QUIET}) { open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null" }
+      exec @ARGV or exit 127;
+    }
+    my $late;
+    local $SIG{ALRM} = sub {
+      $late = 1;
+      print STDERR "berth: $what did not return in $limit s and was stopped\n";
+      my %under;
+      for (`ps -A -o pid= -o ppid=`) { push @{ $under{$2} }, $1 if /(\d+)\s+(\d+)/ }
+      my @all = ($child);
+      for (my $i = 0; $i < @all; $i++) { push @all, @{ $under{ $all[$i] } || [] } }
+      kill "KILL", @all;
+    };
+    alarm $limit;
+    1 while waitpid($child, 0) == -1 && $!{EINTR};
+    exit($late ? 124 : $? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$COMMAND_TIMEOUT" "$@"
+}
+
 device_command() { # <id> <field>: run that command of its kind; $id, $port and $name are set
   local f cmd key
   f=$(kind_of "$1") || return 0
   cmd=$(field "$f" "$2"); [ -n "$cmd" ] || return 0
   key=$(field "$f" name_key)
-  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") /bin/sh -c "$(field "$f" prelude)
+  id=$1 port=${1##*-} name=$([ -z "$key" ] || value_of "$key.$1") limited "'$2' of $1" /bin/sh -c "$(field "$f" prelude)
 $cmd" </dev/null
 }
 
@@ -207,14 +238,14 @@ disposable() { # only a configured resource whose kind can be erased: before and
 }
 wipe() { # only while holding the device lock
   disposable "$1" || return 0
-  device_command "$1" erase >/dev/null 2>&1 || warn "could not erase $1"
+  QUIET=1 device_command "$1" erase || warn "could not erase $1"
 }
 
 resource_command() { # <before|after> <id>: your own command, from the resources file, with {id}
   local c cmd
   c=$(class_of "$2"); [ -n "$c" ] || return 0
   cmd=$(value_of "$1.$c"); [ -n "$cmd" ] || return 0
-  /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || warn "command '$1.$c' failed for $2"
+  limited "'$1.$c'" /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || warn "command '$1.$c' failed for $2"
 }
 
 tidy() { # a shared resource goes back to its defaults; shut down if nobody is waiting
@@ -222,8 +253,8 @@ tidy() { # a shared resource goes back to its defaults; shut down if nobody is w
   [ -n "$c" ] || return 0
   resource_command after "$1"
   disposable "$1" && { wipe "$1"; return 0; }
-  device_command "$1" reset >/dev/null 2>&1
-  waiting "q-$c" || waiting "dev-$1" || device_command "$1" shutdown >/dev/null 2>&1
+  QUIET=1 device_command "$1" reset
+  waiting "q-$c" || waiting "dev-$1" || QUIET=1 device_command "$1" shutdown
   return 0
 }
 
@@ -236,8 +267,12 @@ slots_of() { # <build|run>: slot locks
   while [ $i -le "$n" ]; do echo "$1.$i"; i=$((i + 1)); done
 }
 
-# flock on an already open descriptor: 6 = try without waiting, 8 = release
-flock_fd() { perl -e 'open(my $f, ">&=", $ARGV[0]+0) or die "berth: descriptor: $!\n"; exit(flock($f, $ARGV[1]+0) ? 0 : 1)' "$1" "$2"; }
+# flock on an already open descriptor: 6 = try without waiting, 2 = wait, 8 = release. With a path, the lock
+# only counts if the descriptor still is that file: a removed one would be held next to its replacement
+flock_fd() {
+  perl -e 'open(my $f, ">&=", $ARGV[0]+0) or die "berth: descriptor: $!\n"; flock($f, $ARGV[1]+0) or exit 1;
+    if (@ARGV > 2) { my @a = stat($f); my @b = stat($ARGV[2]); exit 1 unless @b && $a[0] == $b[0] && $a[1] == $b[1] }' "$@"
+}
 busy() { [ -e "$STATE/$1.lock" ] && ! (exec 6>>"$STATE/$1.lock"; flock_fd 6 6); }
 
 # ticket: a file holding the owner's name; empty = already served or abandoned.
@@ -263,11 +298,28 @@ waiting() { # is anyone alive in this queue?
   done
   return 1
 }
+# A device is asked for by id (queue dev-<id>) or by class (queue q-<class>): the order holds across both
+QUEUE="" MY_TICKET=""
+ahead() { # <lock>: does someone who asked earlier, in the other queue, wait for this device?
+  local id=${1#dev-} cls q t
+  cls=$(class_of "$id")
+  for q in "dev-$id" ${cls:+"q-$cls"}; do
+    [ "$q" != "$QUEUE" ] || continue
+    for t in "$STATE/$q".ticket.*; do
+      [[ ${t#"$STATE/$q".ticket.} < $MY_TICKET ]] || continue
+      # one that only takes the first resource does not hold the others
+      [ "$q" = "dev-$id" ] || [ ! -e "$STATE/$q.only.${t##*.}" ] || [ "$id" = "$(first_id "$cls")" ] || continue
+      alive "$t" && return 0
+    done
+  done
+  return 1
+}
 try_lock() { # <descriptor> <locks...>: take the first free one and leave it in TAKEN
   local fd=$1 l; shift
   for l in "$@"; do
+    case "$l" in dev-*) ahead "$l" && continue ;; esac
     eval "exec $fd>>\"\$STATE/\$l.lock\""
-    flock_fd "$fd" 6 && { TAKEN=$l; return 0; }
+    flock_fd "$fd" 6 "$STATE/$l.lock" && { TAKEN=$l; return 0; }
   done
   return 1
 }
@@ -336,6 +388,7 @@ take() {
   # the leading zero sorts an urgent ticket ahead without changing the time the dashboard reads
   when=${BERTH_TICKET:-${arrival:-$(now)}}
   ticket="$STATE/$q.ticket.$when.$$"
+  QUEUE=$q MY_TICKET="$when.$$"
   rm -f "$STATE/$q.only.$$" # leftover of an older process with the same number
   [ $# -eq 1 ] && : > "$STATE/$q.only.$$" # marked before the ticket appears
   echo "$OWNER" > "$ticket"
@@ -348,8 +401,7 @@ take() {
     [ -n "$told" ] || { warn "waiting in queue '$q' (held by: $(cat "$STATE/$1.owner" 2>/dev/null))"; told=1; }
     sleep "$POLL"
   done
-  : > "$ticket"
-  rm -f "$STATE/$q.only.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
+  rm -f "$ticket" "$STATE/$q.only.$$" "$BERTH_ROOT_STATE/waits/wait.$$"
   echo "$OWNER pid=$$ since=$(date '+%T')" > "$STATE/$TAKEN.owner"
 }
 # release <descriptor> <lock>: releases even if a child process still has the descriptor open
@@ -390,7 +442,17 @@ wait_for_ide() {
 
 # ---------------------------------------------------------------- tool rules
 
-field() { sed -n "s/^$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | tail -1 | sed 's/[[:space:]]*$//'; } # <file> <key>
+field() { # <file> <key>: its last value; spaces around the key and the value do not count. No programs: it runs a lot
+  local line rest v=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    case "$line" in "$2"*)
+      rest=${line#"$2"}; rest=${rest#"${rest%%[![:space:]]*}"}
+      case "$rest" in =*) v=${rest#=}; v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"} ;; esac ;;
+    esac
+  done 2>/dev/null <"$1"
+  [ -z "$v" ] || printf '%s\n' "$v"
+}
 
 definitions() { # <folder> <disabled key> <variable>: files in force, by name: project, then yours, then packaged
   local f n off seen=" " from
@@ -542,7 +604,7 @@ run_job() { # <build|run> [--sim x] -- command
       x=${x//\{jobs\}/$JOBS}
       export "$t=${!t:+${!t} }$x"
     done <<END
-$(sed -n 's/^env[[:space:]]*=[[:space:]]*//p' "$rule")
+$(sed -n 's/^[[:space:]]*env[[:space:]]*=[[:space:]]*//p' "$rule")
 END
     while IFS= read -r x; do # env_default=NAME=value (only if you have not set it)
       [ -n "$x" ] || continue
@@ -550,7 +612,7 @@ END
       case "$t" in ''|*[!A-Za-z0-9_]*) die "invalid variable name in ${rule##*/}: $t" ;; esac
       [ -n "${!t:-}" ] || export "$t=${x//\{jobs\}/$JOBS}"
     done <<END
-$(sed -n 's/^env_default[[:space:]]*=[[:space:]]*//p' "$rule")
+$(sed -n 's/^[[:space:]]*env_default[[:space:]]*=[[:space:]]*//p' "$rule")
 END
     if should_append "$rule" "$@"; then
       local extra
@@ -572,6 +634,7 @@ END
   arrival=${BERTH_TICKET:-$(now)}
   if [ -z "$reserved" ]; then
     previous=""
+    local set_of
     local lock_options=${LOCK_OPTIONS:-$(every_rule_words lock_options)}
     for x in "$@"; do
       for t in $lock_options; do
@@ -582,7 +645,10 @@ END
     done
     [ -n "$rule" ] && x=$(field "$rule" exclusive) && [ -n "$x" ] && folder_locks="$folder_locks tool-$x"
     # always in the same order, so two requests never wait on each other
-    folder_locks=$(printf '%s\n' $folder_locks | sort -u | head -3)
+    folder_locks=$(printf '%s\n' $folder_locks | sort -u)
+    set_of=($folder_locks)
+    [ ${#set_of[@]} -le 3 ] || warn "only 3 output folders or tools can be locked at once: the rest is not protected"
+    folder_locks=${set_of[*]:0:3}
     fd=5
     for t in $folder_locks; do take $fd "$t" "$t"; fd=$((fd - 1)); done
   fi
@@ -644,6 +710,8 @@ END
       above "$l" || holds="$holds"$'\n'"$$ $STATE/$l"
     done
   fi
+  # the job has its own process group, so reading the terminal would suspend it, with the slot held
+  [ ! -t 0 ] || exec </dev/null
   set -m
   BERTH_HOLDS=$holds BERTH_PROJECT=$children BERTH_CHAIN="${BERTH_CHAIN:-} $PROJECT" BERTH_NICED=1 ${niced[@]+"${niced[@]}"} "$@" &
   job=$!
@@ -823,8 +891,8 @@ start_watchdog() { # only one watchdog: if there is already one, the new one lea
 # ---------------------------------------------------------------- entry point
 
 prepare() { load; prepare_state; }
-# the name becomes part of file names and of the "owner pid=N" line: no slash or space
-owner_name() { printf '%s' "$1" | tr '/[:space:]' '-'; }
+# the name becomes part of file names and of the "owner pid=N" line: no slash, space or =
+owner_name() { printf '%s' "$1" | tr '/=[:space:]' '-'; }
 OWNER=$(owner_name "${BERTH_OWNER:-$(basename "$PWD")-$PPID}")
 python() { local script=$1; shift; exec python3 -I -B "$DIR/$script" "$@"; }
 
@@ -857,7 +925,7 @@ case "$cmd" in
     class=${1:?name the resource class}; OWNER=$(owner_name "${2:?give your name}")
     check_resource "$class"
     number minutes "${3:-15}" 1 15
-    hold_reservation run 0 "${3:-15}" "$class"; id=$(cat "$STATE/active.$OWNER.run")
+    hold_reservation run 0 "$NUM" "$class"; id=$(cat "$STATE/active.$OWNER.run")
     hint=$(device_command "$id" start_hint)
     [ -z "$hint" ] || warn "start it with: $hint"
     echo "$id" ;;

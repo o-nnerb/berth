@@ -61,7 +61,7 @@ To update: `brew update` and `brew upgrade berth`. To publish a new version, cha
 
 ## Setup
 
-`berth setup` detects what already exists and writes `~/.config/berth/`. It never deletes a simulator.
+`berth setup` detects what already exists and writes `~/.config/berth/`. It never deletes a simulator, and leaves alone the devices that another project already uses.
 
 | Command | What it does |
 |---|---|
@@ -107,6 +107,10 @@ berth run --resource port -- sh -c 'PORT={id} npm run e2e'
 Variables: `BERTH_OWNER` (who is asking), `BERTH_URGENT=1` (jumps ahead of those waiting, without stopping running jobs), `BERTH_TICKET` (redoes a cancelled request without losing its place). The command receives `BERTH_JOBS`, `BERTH_UDID` and `BERTH_ID`.
 
 If berth itself is killed (`kill -9`), the job it started keeps the slot, the device and the folder until it ends; the watchdog reports it instead of freeing them.
+
+What runs around a job (a device's erase, reset and shutdown, and your `before.` and `after.` commands) has `command_timeout_s` (300) to return; then it is stopped with what it started, and the queue goes on. A server it leaves running after returning is not touched.
+
+A job does not read the terminal: run from one, its input is empty (a pipe or a file still reaches it). The dashboard's address carries a key, so that other users of the computer cannot read it: use the address `berth dashboard` prints.
 
 A job may call berth again (a script that calls `berth build`, a Gradle that starts another one). The inner request uses what the job already holds: its slot, its device, its tool and folder locks. Anything it does not hold, it takes only if free; where waiting could deadlock, it is refused instead. That includes a second device of another class, and a `reserve` with no slot left. Between projects, a request that would wait for a project that is already waiting for yours is refused.
 
@@ -206,6 +210,7 @@ berth config set disk_risk_gb 30
 | `build_slots`, `run_slots` | 1 for every 5 cores and 16 GB, from 1 to 4 |
 | `jobs` | cores ÷ build slots, limited by memory |
 | `timeout_min` | 60 (stops the job) |
+| `command_timeout_s` | 300 (stops a device or `before.`/`after.` command) |
 | `disk_risk_gb` | 20 |
 | `disk_target_gb`, `disk_critical_gb` | twice and half the risk |
 | `port`, `notify`, `wait_for_ide` | 8770, 1, 1 |
