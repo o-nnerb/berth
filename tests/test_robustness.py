@@ -1,7 +1,7 @@
 """A command that never returns, setup next to other projects, writes at the same time, a bad project name."""
 import json, time, unittest
 
-from harness import IPHONE1, Sandbox, simctl_json, udid
+from harness import Sandbox, simctl_json, udid
 
 
 class Hangs(Sandbox):

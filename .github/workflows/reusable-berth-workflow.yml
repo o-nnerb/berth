@@ -45,6 +45,23 @@ on:
         default: 20
         required: false
         type: number
+      # ── Step 3: Lint ────────────────────────────────────────
+      enable-lint:
+        description: 'Step 3 – Look for mistakes without running anything'
+        default: false
+        required: false
+        type: boolean
+      lint-command:
+        description: 'What lints, on Linux. The default names the files of berth.'
+        default: |
+          shellcheck --severity=warning --external-sources bin/berth lib/*.sh ci/*.sh
+          pipx run ruff==0.17.8 check .
+        required: false
+        type: string
+      lint-timeout-minutes:
+        default: 10
+        required: false
+        type: number
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -61,7 +78,7 @@ concurrency:
   cancel-in-progress: true
 
 # ═══════════════════════════════════════════════════════════════
-#       tests (matrix)          coverage (Linux)
+#       tests (matrix)          coverage (Linux)          lint (Linux)
 #  Apart from each other: the tests run without anything watching them.
 # ═══════════════════════════════════════════════════════════════
 
@@ -137,3 +154,18 @@ jobs:
           files: python.xml,bash.xml
           disable_search: true
           fail_ci_if_error: false
+
+  # ── STEP 3 ──────────────────────────────────────────────────
+  lint:
+    name: "🧹 Lint"
+    if: inputs.enable-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.lint-timeout-minutes }}
+    steps:
+      - name: ⬇️ Get Sources
+        uses: actions/checkout@v7.0.1
+
+      - name: 🧹 Lint
+        env:
+          LINT_COMMAND: ${{ inputs.lint-command }}
+        run: eval "$LINT_COMMAND"

@@ -1,5 +1,5 @@
 """What only Linux does differently: reading the machine and measuring CPU from /proc."""
-import json, os, subprocess, sys, time, unittest
+import os, subprocess, sys, time, unittest
 
 from harness import ROOT, Sandbox
 

@@ -1,5 +1,5 @@
 """Locks the watchdog must leave alone, the dashboard across versions and its key, and smaller leftovers."""
-import glob, json, os, pty, select, signal, socket, subprocess, sys, time, unittest, urllib.error, urllib.request
+import glob, json, os, pty, select, signal, socket, subprocess, sys, unittest, urllib.error, urllib.request
 
 from harness import ROOT, Sandbox
 

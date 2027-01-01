@@ -1,6 +1,6 @@
 """The Claude Code hook and `berth init`. The end-to-end init uses a stand-in folder name, so no test ever
 writes a real Claude Code settings file."""
-import json, os, subprocess, sys, textwrap, unittest
+import json, subprocess, sys, textwrap, unittest
 
 from harness import IPHONE1, ROOT, Sandbox
 
