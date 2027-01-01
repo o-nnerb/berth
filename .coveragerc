@@ -1,0 +1,18 @@
+# Python coverage, for the coverage job in CI: every process the tests start writes its own data file.
+[run]
+data_file = ${BERTH_COVERAGE_DATA-.coverage}
+parallel = True
+relative_files = True
+sigterm = True
+include =
+    */lib/*.py
+    */share/providers/*.py
+
+[paths]
+# the tests also run installed copies of berth from temporary folders
+lib =
+    lib/
+    */lib/
+providers =
+    share/providers/
+    */share/providers/
