@@ -6,7 +6,7 @@
   berth dashboard --foreground   runs in this terminal until Ctrl+C
   berth dashboard --stop         stops it
 """
-import argparse, ctypes, fcntl, hmac, json, os, re, secrets, signal, subprocess, sys, time, urllib.parse, urllib.request, webbrowser
+import argparse, ctypes, fcntl, hashlib, hmac, json, os, re, secrets, signal, subprocess, sys, tempfile, time, urllib.parse, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -352,14 +352,24 @@ class Page(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host', '').split(':')[0] not in ('localhost', '127.0.0.1'):
             return self.send_error(403)
+        address = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(address.query)
         if self.path == '/whoami':
             body, kind = json.dumps(identity()).encode(), 'application/json'
-        elif urllib.parse.urlsplit(self.path).path == '/':
+        elif address.path == '/' and 'once' in query:
+            # the browser gets an address that works one time, so the key never shows up in a process list
+            if not spend(query['once'][0]):
+                return self.send_error(403)
+            self.send_response(302)
+            self.send_header('Location', '/?key=' + key())
+            self.send_header('Content-Length', '0')
+            return self.end_headers()
+        elif address.path == '/':
             body, kind = PAGE.encode(), 'text/html; charset=utf-8'
-        elif urllib.parse.urlsplit(self.path).path == '/state':
+        elif address.path == '/state':
             # other users of this computer reach the port too: the key is in the state folder, only yours to read
-            given = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key', [''])[0]
-            if not hmac.compare_digest(given.encode(), key().encode()):
+            secret, given = key(), query.get('key', [''])[0]
+            if not secret or not hmac.compare_digest(given.encode(), secret.encode()):
                 return self.send_error(403)
             body, kind = json.dumps(state()).encode(), 'application/json'
         else:
@@ -374,20 +384,60 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
+def code():
+    """Changes with every release, so that a dashboard left from an earlier one is replaced."""
+    with open(os.path.abspath(__file__), 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+
+
+CODE = code()
+
+
 def identity():
-    return {'app': 'berth', 'state': STATE, 'pid': os.getpid()}
+    return {'app': 'berth', 'state': STATE, 'pid': os.getpid(), 'code': CODE}
 
 
 def key(state=STATE):
+    """The dashboard's key, made on first use; empty if it cannot be written, and then nothing is served."""
     path = os.path.join(state, 'dashboard.key')
     if not read(path):
-        os.makedirs(state, mode=0o700, exist_ok=True)
         try:
-            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
-                f.write(secrets.token_urlsafe(16))
-        except FileExistsError:
+            os.makedirs(state, mode=0o700, exist_ok=True)
+            fd, new = tempfile.mkstemp(dir=state)  # complete before it has the name
+            try:
+                with os.fdopen(fd, 'w') as f:
+                    f.write(secrets.token_urlsafe(16))
+                if os.path.exists(path) and not read(path):
+                    os.replace(new, path)  # left empty by a full disk
+                else:
+                    os.link(new, path)
+            finally:
+                if os.path.exists(new):
+                    os.remove(new)
+        except OSError:
             pass
     return read(path)
+
+
+def one_time_url(port):
+    token = secrets.token_urlsafe(16)
+    path = os.path.join(STATE, 'dashboard.once')
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+        f.write(token)
+    return f'http://localhost:{port}/?once={token}'
+
+
+def spend(token):
+    """Is it the address that was just opened? It counts once, and for a minute."""
+    path = os.path.join(STATE, 'dashboard.once')
+    try:
+        fresh = time.time() - os.path.getmtime(path) < 60
+        if not fresh or not hmac.compare_digest(token.encode(), read(path).encode()):
+            return False
+        os.remove(path)
+    except OSError:
+        return False
+    return True
 
 
 def ports():
@@ -406,11 +456,11 @@ def whoami(port):
 
 
 def running():
-    """(port, pid) of this user's own dashboard, or None. Another user or program does not count."""
+    """(port, pid, code) of this user's own dashboard, or None. Another user or program does not count."""
     for port in ports():
         d = whoami(port)
         if d.get('app') == 'berth' and d.get('state') == STATE:
-            return port, d.get('pid')
+            return port, d.get('pid'), d.get('code')
 
 
 def url(port, state=STATE):
@@ -435,8 +485,14 @@ def serve():
 def start():
     """The port of the dashboard, starting one in the background if needed."""
     found = running()
-    if found:
+    if found and found[2] == CODE:
         return found[0]
+    if found:  # from another version: its page does not take this one's key
+        stop()
+        for _ in range(100):
+            if not running():
+                break
+            time.sleep(0.1)
     child = subprocess.Popen([sys.executable, '-I', '-B', os.path.abspath(__file__), '--foreground'],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
@@ -475,7 +531,7 @@ def main():
     port = start()
     print('dashboard at', url(port))
     if not o.no_open:
-        webbrowser.open(url(port))
+        webbrowser.open(one_time_url(port))
 
 
 if __name__ == '__main__':
