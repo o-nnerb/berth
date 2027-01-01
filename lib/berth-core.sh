@@ -277,17 +277,34 @@ resource_command() { # <before|after> <id>: your own command, from the resources
   local c cmd
   c=$(class_of "$2"); [ -n "$c" ] || return 0
   cmd=$(value_of "$1.$c"); [ -n "$cmd" ] || return 0
-  limited "'$1.$c'" /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || warn "command '$1.$c' failed for $2"
+  limited "'$1.$c'" /bin/sh -c "${cmd//\{id\}/$2}" </dev/null >&2 || { warn "command '$1.$c' failed for $2"; return 1; }
 }
 
 tidy() { # a shared resource goes back to its defaults; shut down if nobody is waiting
   local c; c=$(class_of "$1")
   [ -n "$c" ] || return 0
   resource_command after "$1"
-  disposable "$1" && { wipe "$1"; return 0; }
-  QUIET=1 device_command "$1" reset
-  waiting "q-$c" || waiting "dev-$1" || QUIET=1 device_command "$1" shutdown
+  if disposable "$1"; then wipe "$1"
+  else
+    QUIET=1 device_command "$1" reset
+    waiting "q-$c" || waiting "dev-$1" || QUIET=1 device_command "$1" shutdown
+  fi
+  rm -f "$STATE/dirty.$1" # the cleaning was done, as far as it goes
   return 0
+}
+# dirty.<id> is there from before a device is prepared until it was tidied. Finding it means that whoever
+# used the device last never got that far (kill -9, a restart): what should have run then runs now.
+prepare_device() { # <id>: what comes before a use. Only while holding the device lock
+  if [ -e "$STATE/dirty.$1" ]; then
+    warn "$1 was not tidied after its last use: doing it now"
+    resource_command after "$1"
+    disposable "$1" || QUIET=1 device_command "$1" reset
+  fi
+  : >"$STATE/dirty.$1"
+  wipe "$1"
+  resource_command before "$1" && return 0
+  tidy "$1"
+  die "'before.' failed for $1: nothing was run on it"
 }
 
 # ---------------------------------------------------------------- locks and tickets
@@ -935,6 +952,7 @@ run_job() { # <build|run> [--sim x] -- command
   fi
 
   [ -z "$_berth_moved" ] || [ -z "$reserved" ] || drop_others
+  local fresh=""
   if [ -n "$class" ]; then
     locks=$(locks_for "$class")
     if [ -n "$reserved" ]; then
@@ -947,11 +965,7 @@ run_job() { # <build|run> [--sim x] -- command
       take 8 "$(queue_for "$class")" $locks
       _berth_settled=1
       device=${TAKEN#dev-}
-      rule_env # the erase and before. commands see it too
-      if [ -z "$mine" ]; then
-        wipe "$device"
-        resource_command before "$device"
-      fi
+      [ -n "$mine" ] || fresh=$device # prepared once there is a slot, so that nothing is started just to wait
     fi
     local args=()
     for x in "$@"; do x=${x//\{udid\}/$device}; args+=("${x//\{id\}/$device}"); done
@@ -967,6 +981,7 @@ run_job() { # <build|run> [--sim x] -- command
   # the note of a wait between projects: empty, it counts for nothing (the watchdog removes it later)
   [ -z "$_berth_moved" ] || [ ! -e "$BERTH_ROOT_STATE/waits/wait.$$" ] || : > "$BERTH_ROOT_STATE/waits/wait.$$"
   rule_env # after the waits, so a request that moves does not take the variables along
+  [ -z "$fresh" ] || prepare_device "$fresh" # the erase and before. commands see the rule's variables too
   note_disk
   [ "$lane" = build ] && wait_for_ide
   disk_at_risk && warn "WARNING: only $(disk_free) GB free on disk (your risk limit is $DISK_RISK GB)"
@@ -1102,11 +1117,10 @@ _hold() { # <lane> <watched pid|0> <minutes> [resource]
     take 8 "$(queue_for "$target")" $locks
     _berth_settled=1
     device=${TAKEN#dev-}
-    wipe "$device"
-    resource_command before "$device"
   fi
   take 9 "$lane" $(slots_of "$lane")
   slot=$TAKEN
+  [ -z "$device" ] || prepare_device "$device"
   [ "$lane" = build ] && wait_for_ide
   echo $$ > "$active.guard"
   echo "$device" > "$active.tmp" && mv "$active.tmp" "$active"

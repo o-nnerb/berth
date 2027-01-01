@@ -11,9 +11,10 @@ class Hangs(Sandbox):
     def test_your_command_before_and_after(self):
         self.put('conf/resources', 'port=3000\nbefore.port=sleep 40\nafter.port=sh -c "sleep 40"; true\n')
         start = time.time()
-        out = self.berth('run', '--sim', 'port', '--', 'echo', 'ran', **self.LIMIT)
+        out = self.berth('run', '--sim', 'port', '--', 'echo', 'r-a-n'.replace('-', ''), rc=2, **self.LIMIT)
         self.assertLess(time.time() - start, 30)
-        self.assertIn('ran', out)
+        self.assertIn("'before.' failed for 3000", out)  # stopped is failed: nothing runs on it
+        self.assertNotIn('\nran\n', out)
         self.assertIn('did not return in 1 s', out)
         self.assertIn('port: free', self.berth('status'))
 
