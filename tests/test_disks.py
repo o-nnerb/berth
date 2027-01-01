@@ -1,5 +1,5 @@
 """Disks: where builds write what they generate, and what a purge may delete."""
-import glob, os, subprocess, time
+import glob, os, subprocess, time, unittest
 
 from harness import ROOT, Sandbox
 
@@ -150,4 +150,78 @@ class Disks(Sandbox):
         for p in running:
             p.wait(timeout=60)
         self.assertEqual(sorted(os.listdir(f'{self.data}/berth-cache/default')), ['job-1', 'job-2'])
+
+    def test_disks_are_listed_and_removed_without_deleting(self):
+        self.add('data', None, '--max', '300GB', '--purge-after', '72h')
+        self.add('second', self.folder('second'))
+        self.assertRegex(self.berth('disk'), r'data: .*My Disk · \d+ GB free .*max_gb=300 · purge_hours=72')
+        os.rename(self.data, self.data + ' away')
+        self.assertIn('My Disk · not there', self.berth('disk', 'list'))
+        os.rename(self.data + ' away', self.data)
+        self.ran('--', 'swift', 'build')
+        self.assertIn('stays', self.berth('disk', 'rm', 'data'))
+        self.assertNotIn('data:', self.berth('disk'))
+        self.assertIn('second:', self.berth('disk'))
+        self.assertTrue(os.path.isdir(self.cache()))
+
+    def test_wrong_use_is_refused(self):
+        self.add()
+        for args in (['add', 'x'], ['add', 'x', self.data, '--max'], ['add', 'x', self.data, '--max', 'lots'],
+                     ['add', 'x', self.data, '--colour', '1'], ['add', 'none', self.data], ['add', 'a.b', self.data],
+                     ['rm'], ['rm', 'nope'], ['purge', '--now'], ['format']):
+            self.berth('disk', *args, rc=1)
+        self.assertEqual(self.berth('disk').count('\n'), 1)
+
+    def test_a_folder_that_cannot_be_used_stops_the_job_before_the_queue(self):
+        self.add()
+        self.put('Volumes/My Disk/berth-cache', 'a file where the folder should be')
+        self.ran('--', 'swift', 'build', rc=2)
+        self.assertIn('cannot use', self.output)
+
+    def old_cache(self, name, disk=None):
+        path = f'{disk or self.data}/berth-cache/default/{name}'
+        os.makedirs(path)
+        for file in ('.berth-cache', 'built'):
+            with open(f'{path}/{file}', 'w') as f:
+                f.write('x')
+        os.utime(f'{path}/.berth-cache', (1000, 1000))
+        return path
+
+    @unittest.skipIf(os.geteuid() == 0, 'root deletes whatever the permissions say')
+    def test_what_a_purge_cannot_delete_is_reported_and_tried_again(self):
+        self.add('data', None, '--purge-after', '1')
+        path = self.old_cache('stuck')
+        os.mkdir(f'{path}/locked')
+        with open(f'{path}/locked/file', 'w'):
+            pass
+        os.chmod(f'{path}/locked', 0o500)
+        parent = os.path.dirname(path)
+        self.addCleanup(lambda: [os.chmod(f, 0o700) for f in glob.glob(f'{parent}/*/locked')])
+        os.chmod(parent, 0o500)
+        try:
+            self.assertIn('cannot delete', self.berth('disk', 'purge', '--delete'))
+        finally:
+            os.chmod(parent, 0o700)
+        self.assertIn('could not delete all', self.berth('disk', 'purge', '--delete'))
+        trash, = glob.glob(f'{parent}/.trash-*')
+        self.assertIn('could not delete all', self.berth('disk', 'purge', '--delete'))
+        os.chmod(f'{trash}/locked', 0o700)
+        self.berth('disk', 'purge', '--delete')
+        self.assertFalse(os.path.exists(trash))
+
+    def test_the_watchdog_purges_once_an_hour_and_only_if_asked(self):
+        self.add()
+        path = self.old_cache('old')
+        twice = ('import sys, time; sys.path.insert(0, sys.argv[1]); import watchdog\n'
+                 'calls = []; watchdog.subprocess.Popen = lambda *a, **k: calls.append(a[0][-3:])\n'
+                 'import os; os.makedirs(watchdog.STATE, exist_ok=True); watchdog.call_purge(); watchdog.call_purge()\n'
+                 'print(len(calls), [c[1:] for c in calls])')
+
+        def calls():
+            return subprocess.run(['/usr/bin/python3', '-B', '-c', twice, f'{ROOT}/lib'], env=self.env, text=True,
+                                  capture_output=True, timeout=60, check=True).stdout.strip()
+        self.assertEqual(calls(), '0 []')
+        self.add('data', None, '--purge-after', '1')
+        self.assertEqual(calls(), "1 [['purge', '--delete']]")
+        self.assertTrue(os.path.isdir(path))
 
