@@ -4,7 +4,7 @@ class Berth < Formula
   license "MIT"
   # The code comes from the tap itself: tapping already brings what will be installed.
   url "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
-  version "1.4.0"
+  version "1.4.1"
 
   on_macos do
     depends_on xcode: ["26.0", :build]
