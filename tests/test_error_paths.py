@@ -54,6 +54,22 @@ class Commands(InProcess):
         self.assertEqual(lines[1], "['first', 'small']")
         self.assertEqual(lines[2:4], ['0.0 True', 'None'])
 
+    def test_cleanup_stops_when_deleting_does_not_free_space(self):
+        for name in ('one', 'two', 'three'):
+            self.put(f'junk/{name}/file', 'x')
+        out = self.python(f'''
+            import cleanup
+            names = ('one', 'two', 'three')
+            cleanup.candidates = lambda critical: [(n, {self.tmp + '/junk/'!r} + n, None) for n in names]
+            cleanup.size_gb = lambda p: 5.0
+            cleanup.in_use = lambda folder: False
+            cleanup.TARGET = 8
+            cleanup.free = lambda: 0
+            print(cleanup.clean(True)[0])
+        ''')
+        self.assertIn('cleanup: stopped, 10.0 GB deleted but only 0 GB free of the 8 GB target', out)
+        self.assertEqual(sorted(os.listdir(self.tmp + '/junk')), ['three'])
+
     def test_settings_that_are_not_numbers_and_patterns_that_are_not_patterns(self):
         self.put('conf/rules/bad.conf', 'programs=bad\nprocess_match=(\n')
         out = self.python('''

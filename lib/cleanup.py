@@ -2,7 +2,7 @@
 """Disk cleanup. It only deletes what rebuilds itself, and only what nobody is using.
 
   berth cleanup            dry run: lists what it would delete, first to last
-  berth cleanup --delete   deletes in order until the disk is back to the target free space
+  berth cleanup --delete   deletes in order until the target free space, or until it deleted that much
   berth cleanup --rules    what it looks at: share/cleanup/ and yours
 
 Off by default. With cleanup=1 the watchdog calls it when the disk reaches the risk limit
@@ -172,8 +172,14 @@ def candidates(critical):
 def clean(delete, report=print):
     """Returns (GB freed or freeable, what it did)."""
     total, rows = 0.0, []
+    missing = TARGET - free() if delete else 0.0
     for group, folder, lock in candidates(free() < CRITICAL or not delete):
         if delete and free() >= TARGET:
+            break
+        if delete and total >= missing:
+            # what was deleted should have been enough: going on would only cost more rebuilds
+            report(f'cleanup: stopped, {total:.1f} GB deleted but only {free():.0f} GB free of the {TARGET:.0f} GB target '
+                   '(snapshots, clones or another writer may be holding the space)')
             break
         if not os.path.isdir(folder) or os.path.islink(folder):
             continue

@@ -484,7 +484,7 @@ A rule of yours replaces the packaged one with the same name, fields included, s
 
 ## Cleanup
 
-Off by default. `berth cleanup` only lists; `--delete` removes; `--rules` shows where it looks. The paths are in `.conf` files in `share/cleanup/`, and yours go in `~/.config/berth/cleanup/`, with the same replace-by-name rule. To stop using some:
+Off by default. `berth cleanup` only lists; `--delete` removes, until the disk has `disk_target_gb` free or it has deleted as much as was missing (so a disk where deleting frees nothing does not cost you every cache); `--rules` shows where it looks. The paths are in `.conf` files in `share/cleanup/`, and yours go in `~/.config/berth/cleanup/`, with the same replace-by-name rule. To stop using some:
 
 ```bash
 berth config set disabled_cleanup "gradle-cache swiftpm-cache"
